@@ -7,12 +7,14 @@ import argparse
 import sys
 from typing import Any
 
-from common import admin_request, get_tenant, load_env, wait_for_api
+from common import admin_request, get_tenant, tenant_configs, tenant_env, wait_for_api
 
 
 TENANTS = (
     {
         "external_id": "poc-a",
+        "id": "poc-a",
+        "name": "Project A",
         "db_host": "postgres-a",
         "db_port": 5432,
         "db_database": "project_a",
@@ -22,6 +24,8 @@ TENANTS = (
     },
     {
         "external_id": "poc-b",
+        "id": "poc-b",
+        "name": "Project B",
         "db_host": "postgres-b",
         "db_port": 5432,
         "db_database": "project_b",
@@ -93,15 +97,21 @@ def main() -> int:
         action="store_true",
         help="send the same tenant upserts twice and verify no duplicate DB users remain",
     )
+    parser.add_argument("--tenant-id", help="register only this project")
     args = parser.parse_args()
 
     try:
-        env = load_env()
+        configs = tenant_configs(TENANTS)
+        if args.tenant_id:
+            configs = [config for config in configs if config["external_id"] == args.tenant_id]
+            if not configs:
+                raise ValueError(f"Unknown project: {args.tenant_id}")
         wait_for_api()
         rounds = 2 if args.repeat else 1
         for round_number in range(1, rounds + 1):
-            for base_config in TENANTS:
+            for base_config in configs:
                 config = dict(base_config)
+                env = tenant_env(config)
                 config["db_database"] = env.get(config["db_database_env"], config["db_database"])
                 path = f"/api/tenants/{config['external_id']}"
                 status, _response = admin_request(

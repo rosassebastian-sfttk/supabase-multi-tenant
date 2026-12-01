@@ -180,6 +180,7 @@ static_resources:
                             prefix: /
                           direct_response:
                             status: 404
+                    # GENERATED_PROJECT_VHOSTS
                 http_filters:
                   - name: envoy.filters.http.cors
                     typed_config:
@@ -194,6 +195,7 @@ static_resources:
                   headers_with_underscores_action: REJECT_REQUEST
 
   clusters:
+    # GENERATED_PROJECT_CLUSTERS
     - name: auth_a
       connect_timeout: 3s
       type: STRICT_DNS
