@@ -22,11 +22,11 @@ ALTER TABLE public.tenant_owned_records ENABLE ROW LEVEL SECURITY;
 GRANT SELECT, INSERT ON public.tenant_owned_records TO authenticated;
 DROP POLICY IF EXISTS tenant_owned_records_select ON public.tenant_owned_records;
 CREATE POLICY tenant_owned_records_select
-  ON public.tenant_owned_records FOR SELECT TO authenticated
+  ON public.tenant_owned_records FOR SELECT TO authenticated, viewer, editor
   USING ((SELECT auth.uid()) = owner_id);
 DROP POLICY IF EXISTS tenant_owned_records_insert ON public.tenant_owned_records;
 CREATE POLICY tenant_owned_records_insert
-  ON public.tenant_owned_records FOR INSERT TO authenticated
+  ON public.tenant_owned_records FOR INSERT TO authenticated, editor
   WITH CHECK ((SELECT auth.uid()) = owner_id);
 
 ALTER TABLE public.tenant_owned_records REPLICA IDENTITY FULL;
@@ -80,6 +80,7 @@ def main() -> int:
             ("postgres-b", env.get("TENANT_B_DB_NAME", "project_b"), "b"),
         )
         for service, database, suffix in tenants:
+            apply_sql(service, database, (PROJECT_DIR / "init" / "roles-viewer-editor.sql").read_text(encoding="utf-8"))
             project_sql = (PROJECT_DIR / "init" / f"full-stack-project-{suffix}.sql").read_text(encoding="utf-8")
             apply_sql(service, database, project_sql)
             apply_sql(service, database, SQL)
