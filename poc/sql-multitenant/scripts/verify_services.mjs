@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { createClient } from '@supabase/supabase-js'
 
 const projectDir = resolve(import.meta.dirname, '..')
+const rolesSql = await readFile(resolve(projectDir, 'init/roles-viewer-editor.sql'), 'utf8')
 const env = parseEnv(await readFile(resolve(projectDir, '.env.dev'), 'utf8'))
 const phase = process.argv.includes('--phase') ? process.argv[process.argv.indexOf('--phase') + 1] : 'all'
 
@@ -36,6 +38,8 @@ function project(suffix) {
     base: `http://${id}.localhost:${env.API_GW_PORT}`,
     anonKey: env[`TENANT_${suffix}_ANON_KEY`],
     serviceKey: env[`TENANT_${suffix}_SERVICE_ROLE_KEY`],
+    jwtSecret: env[`TENANT_${suffix}_JWT_SECRET`],
+    authService: `auth-${suffix.toLowerCase()}`,
     marker: suffix === 'A' ? 'PROJECT_A_ONLY' : 'PROJECT_B_ONLY',
     label: suffix,
   }
@@ -45,7 +49,6 @@ const A = project('A')
 const B = project('B')
 const clients = new Set()
 const channels = []
-const users = []
 const temporaryBuckets = []
 const temporaryObjects = []
 const services = new Map()
@@ -122,26 +125,72 @@ async function assertIdentityRows() {
   pass('GraphQL is enabled and returns the isolated A/B schema through the gateway')
 }
 
-async function signIn(tenant, email, password) {
-  const client = clientFor(tenant)
-  const { data, error } = await client.auth.signUp({ email, password })
-  assert(!error, `${tenant.id} Auth signup failed: ${error?.message}`)
-  assert(data?.user?.id, `${tenant.id} Auth signup returned no user id`)
-  const { data: login, error: loginError } = await client.auth.signInWithPassword({ email, password })
-  assert(!loginError && login?.user?.id && login?.session?.access_token,
-    `${tenant.id} Auth login failed: ${loginError?.message ?? 'no session returned'}`)
-  users.push({ tenant, id: login.user.id })
-  userClients.set(tenant.id, { client, user: login.user, token: login.session.access_token })
-  return userClients.get(tenant.id)
+// Project-level login is closed, so tests mint the kind of token the Token Exchange will
+// issue: signed with the Project secret, with a `sub` that has no auth.users row.
+function mintToken(tenant, sub, role = 'editor') {
+  const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
+  const now = Math.floor(Date.now() / 1000)
+  const body = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({
+    sub, role, aud: 'authenticated', iat: now, exp: now + 300,
+  })}`
+  return `${body}.${createHmac('sha256', tenant.jwtSecret).update(body).digest('base64url')}`
+}
+
+function memberFor(tenant, id, role = 'editor') {
+  const token = mintToken(tenant, id, role)
+  const client = createClient(tenant.base, tenant.anonKey, {
+    accessToken: async () => token,
+    auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
+    realtime: { params: { eventsPerSecond: 50 } },
+  })
+  clients.add(client)
+  const member = { client, user: { id }, token }
+  if (role === 'editor') userClients.set(tenant.id, member)
+  return member
+}
+
+// Runs SQL as the Project admin through the internal network (not through the gateway).
+function adminSql(tenant, sql) {
+  const suffix = tenant.label.toLowerCase()
+  return execFileSync('docker', ['compose', '--project-name', 'supabase-multitenant-dev', '--env-file', '.env.dev',
+    '--file', 'compose.yaml', '--file', 'compose.full.yaml', 'exec', '-T', `postgres-${suffix}`,
+    'psql', '-U', 'postgres', '-d', env[`TENANT_${tenant.label}_DB_NAME`] ?? 'postgres', '-X', '-At',
+    '--set=ON_ERROR_STOP=1'], { cwd: projectDir, encoding: 'utf8', input: sql })
+}
+
+function graphql(tenant, token, query) {
+  return responseJson(`${tenant.base}/graphql/v1`, {
+    method: 'POST',
+    headers: { apikey: tenant.anonKey, authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ query }),
+  })
+}
+
+// Reaches a Project GoTrue on the internal network only (not through the gateway).
+function internalAuth(tenant, path, headers = []) {
+  const args = ['compose', '--project-name', 'supabase-multitenant-dev', '--env-file', '.env.dev',
+    '--file', 'compose.yaml', '--file', 'compose.full.yaml',
+    'exec', '-T', tenant.authService, 'wget', '-qO-', ...headers.flatMap((h) => ['--header', h]),
+    `http://127.0.0.1:9999${path}`]
+  return JSON.parse(execFileSync('docker', args, { cwd: projectDir, encoding: 'utf8' }))
+}
+
+async function verifyProjectLoginClosed() {
+  for (const tenant of [A, B]) {
+    for (const path of ['/auth/v1/signup', '/auth/v1/token?grant_type=password', '/auth/v1/health']) {
+      const response = await fetch(`${tenant.base}${path}`, { method: 'POST', headers: { apikey: tenant.anonKey } })
+      assert(response.status === 404, `${tenant.id} gateway served ${path} (status ${response.status})`)
+    }
+    assert(internalAuth(tenant, '/settings').disable_signup === true, `${tenant.id} GoTrue signup is not disabled`)
+    const admin = internalAuth(tenant, '/admin/users?per_page=1', [`Authorization: Bearer ${tenant.serviceKey}`])
+    assert(Array.isArray(admin.users), `${tenant.id} internal admin API did not answer`)
+  }
+  pass('Project signup is disabled, /auth/v1 returns 404 on Project hosts, and internal GoTrue admin still works')
 }
 
 async function verifyAuthAndRls() {
-  const runId = `${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`
-  const email = `poc-${runId}@example.test`
-  const password = `${randomBytes(24).toString('base64url')}aA1!`
-  const a = await signIn(A, email, password)
-  const b = await signIn(B, email, password)
-  assert(a.user.id !== b.user.id, 'The same email was synchronized across project Auth databases')
+  const a = memberFor(A, randomUUID())
+  const b = memberFor(B, randomUUID())
 
   for (const [tenant, account] of [[A, a], [B, b]]) {
     const { data, error } = await account.client
@@ -165,16 +214,111 @@ async function verifyAuthAndRls() {
     assert(forgedOwnerError, `${tenant.id} RLS accepted an insert for a different owner`)
   }
 
-  const crossAuth = await fetch(`${B.base}/auth/v1/user`, {
-    headers: { apikey: B.anonKey, authorization: `Bearer ${a.token}` },
-  })
-  assert([401, 403].includes(crossAuth.status), 'Project B accepted a session JWT signed by project A')
-
   const crossRest = await fetch(`${B.base}/rest/v1/tenant_probe?select=project_id,marker`, {
     headers: { apikey: B.anonKey, authorization: `Bearer ${a.token}` },
   })
   assert(crossRest.status === 401, 'Project B REST accepted a user JWT signed by project A')
-  pass('same-email accounts, sessions, owner RLS, and Auth/REST token rejection are isolated A/B')
+  pass('owner RLS and cross-Project REST token rejection are isolated A/B')
+}
+
+// A GRANT failure says "permission denied"; an RLS failure says "row-level security".
+// Both are SQLSTATE 42501, so only the message tells the two apart.
+const isGrantFailure = (error) => error?.code === '42501' && /permission denied/.test(error.message)
+const isRlsFailure = (error) => error?.code === '42501' && /row-level security/.test(error.message)
+
+async function verifyViewerAndEditor() {
+  const id = randomUUID()
+
+  for (const tenant of [A, B]) {
+    const viewer = memberFor(tenant, id, 'viewer')
+    const editor = memberFor(tenant, id, 'editor')
+
+    // viewer reads through REST, GraphQL and a read function
+    const { data: rows, error: readError } = await viewer.client.from('tenant_probe').select('project_id,marker')
+    assert(!readError && rows?.length === 1 && rows[0].marker === tenant.marker,
+      `${tenant.id} viewer could not read through REST: ${readError?.message}`)
+    const gql = await graphql(tenant, viewer.token, 'query { tenant_probeCollection(first: 5) { edges { node { marker } } } }')
+    assert(gql.response.ok && JSON.stringify(gql.body).includes(tenant.marker) && !gql.body?.errors,
+      `${tenant.id} viewer GraphQL read failed: ${JSON.stringify(gql.body)}`)
+    const { data: nearest, error: rpcError } = await viewer.client.rpc('nearest_vector_probe', { query_embedding: '[1,0,0]' })
+    assert(!rpcError && nearest?.[0]?.project_id === tenant.id, `${tenant.id} viewer read RPC failed: ${rpcError?.message}`)
+
+    // viewer writes are refused by a missing GRANT, not by RLS
+    const row = { owner_id: id, project_id: tenant.id, payload: 'viewer-write' }
+    const { error: viewerInsert } = await viewer.client.from('tenant_owned_records').insert(row)
+    assert(isGrantFailure(viewerInsert), `${tenant.id} viewer insert was not refused by a GRANT: ${viewerInsert?.message}`)
+    const { error: viewerUpdate } = await viewer.client.from('tenant_probe').update({ marker: 'x' }).eq('project_id', tenant.id)
+    assert(isGrantFailure(viewerUpdate), `${tenant.id} viewer update was not refused by a GRANT: ${viewerUpdate?.message}`)
+    const mutation = await graphql(tenant, viewer.token,
+      `mutation { insertIntotenant_owned_recordsCollection(objects: [{owner_id: "${id}", project_id: "${tenant.id}", payload: "gql"}]) { affectedCount } }`)
+    assert(mutation.body?.errors?.length, `${tenant.id} viewer GraphQL mutation was accepted`)
+    // Positive control: the same mutation works for an editor, so the viewer error is the role, not a typo.
+    const editorMutation = await graphql(tenant, mintToken(tenant, id, 'editor'),
+      `mutation { insertIntotenant_owned_recordsCollection(objects: [{owner_id: "${id}", project_id: "${tenant.id}", payload: "gql"}]) { affectedCount } }`)
+    assert(!editorMutation.body?.errors && editorMutation.body?.data?.insertIntotenant_owned_recordsCollection?.affectedCount === 1,
+      `${tenant.id} editor GraphQL mutation failed: ${JSON.stringify(editorMutation.body)}`)
+
+    // editor writes; with the same GRANTs, a forged owner is refused by RLS
+    const { error: editorInsert } = await editor.client.from('tenant_owned_records').insert(row)
+    assert(!editorInsert, `${tenant.id} editor insert failed: ${editorInsert?.message}`)
+    const { error: forged } = await editor.client.from('tenant_owned_records').insert({ ...row, owner_id: randomUUID() })
+    assert(isRlsFailure(forged), `${tenant.id} editor forged owner was not refused by RLS: ${forged?.message}`)
+
+    // roles are separate and do not inherit write grants from authenticated
+    const membership = adminSql(tenant,
+      `SELECT rolname || ':' || rolinherit FROM pg_roles WHERE rolname IN ('viewer','editor') ORDER BY 1;
+       SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member WHERE r.rolname IN ('viewer','editor') AND m.roleid = 'authenticated'::regrole;
+       SELECT has_table_privilege('viewer','public.tenant_owned_records','INSERT');`)
+    assert(membership.trim() === 'editor:false\nviewer:false\n0\nf', `${tenant.id} viewer/editor role setup is wrong: ${membership}`)
+
+    // running the setup script again changes nothing
+    const aclSnapshot = () => adminSql(tenant, `SELECT md5(string_agg(x, '|' ORDER BY x)) FROM (
+      SELECT 'c:' || oid::regclass || coalesce(relacl::text, '') AS x FROM pg_class WHERE relnamespace IN ('public'::regnamespace, 'graphql_public'::regnamespace, 'graphql'::regnamespace) AND relkind IN ('r','S','v')
+      UNION ALL SELECT 'p:' || oid::regprocedure || coalesce(proacl::text, '') FROM pg_proc WHERE pronamespace IN ('public'::regnamespace, 'graphql_public'::regnamespace, 'graphql'::regnamespace)
+      UNION ALL SELECT 'n:' || nspname || coalesce(nspacl::text, '') FROM pg_namespace
+      UNION ALL SELECT 'd:' || defaclrole::regrole || defaclnamespace::text || defaclobjtype::text || defaclacl::text FROM pg_default_acl
+      UNION ALL SELECT 'm:' || roleid::regrole || member::regrole FROM pg_auth_members) t`)
+    const before = aclSnapshot()
+    adminSql(tenant, rolesSql)
+    assert(aclSnapshot() === before, `${tenant.id} running the viewer/editor setup twice changed the database`)
+
+    // a viewer that already holds a write grant loses it when the setup runs again
+    adminSql(tenant, 'GRANT INSERT ON public.tenant_probe TO viewer;')
+    adminSql(tenant, rolesSql)
+    assert(adminSql(tenant, "SELECT has_table_privilege('viewer','public.tenant_probe','INSERT')").trim() === 'f',
+      `${tenant.id} setup did not revoke a stale viewer write grant`)
+
+    // objects created after setup follow the same rules
+    adminSql(tenant, `
+      DROP TABLE IF EXISTS public.late_table; DROP FUNCTION IF EXISTS public.late_write(); DROP FUNCTION IF EXISTS public.late_read();
+      CREATE TABLE public.late_table (id int PRIMARY KEY, owner_id uuid);
+      ALTER TABLE public.late_table ENABLE ROW LEVEL SECURITY;
+      CREATE POLICY late_all ON public.late_table FOR ALL TO viewer, editor USING (true) WITH CHECK (true);
+      INSERT INTO public.late_table VALUES (1, NULL);
+      CREATE FUNCTION public.late_write() RETURNS void LANGUAGE sql AS $$ INSERT INTO public.late_table VALUES (2, NULL) $$;
+      NOTIFY pgrst, 'reload schema';`)
+    try {
+      // PostgREST reloads its schema cache asynchronously after NOTIFY; poll until it sees the table.
+      for (let attempt = 0; ; attempt++) {
+        const { error } = await viewer.client.from('late_table').select('id').limit(1)
+        if (!error || error.code !== 'PGRST205') break
+        assert(attempt < 40, `${tenant.id} PostgREST did not pick up the new table in time`)
+        await new Promise((resolvePromise) => setTimeout(resolvePromise, 250))
+      }
+      const { data: lateRows, error: lateReadError } = await viewer.client.from('late_table').select('id')
+      assert(!lateReadError && lateRows?.length === 1, `${tenant.id} viewer cannot read a table created after setup: ${lateReadError?.message}`)
+      const { error: lateInsert } = await viewer.client.from('late_table').insert({ id: 3 })
+      assert(isGrantFailure(lateInsert), `${tenant.id} viewer could write to a table created after setup: ${lateInsert?.message}`)
+      const { error: lateRpc } = await viewer.client.rpc('late_write')
+      assert(lateRpc?.code === '42501' && /permission denied for function/.test(lateRpc.message),
+        `${tenant.id} viewer could call a writing function created after setup: ${lateRpc?.message}`)
+      const { error: lateEditorRpc } = await editor.client.rpc('late_write')
+      assert(!lateEditorRpc, `${tenant.id} editor could not call a function created after setup: ${lateEditorRpc?.message}`)
+    } finally {
+      adminSql(tenant, 'DROP TABLE IF EXISTS public.late_table CASCADE; DROP FUNCTION IF EXISTS public.late_write();')
+    }
+  }
+  pass('viewer reads and cannot write (GRANT vs RLS told apart), editor writes, and later tables/functions follow the same rules in A and B')
 }
 
 function waitUntil(predicate, label, timeoutMs = 8000) {
@@ -394,8 +538,7 @@ async function verifyPersistence() {
     const expected = tenant === A ? 'PERSIST_A' : 'PERSIST_B'
     assert(persisted.toString() === expected, `${tenant.id} Storage object did not persist across database restart`)
 
-    const health = await fetch(`${tenant.base}/auth/v1/health`)
-    assert(health.ok, `${tenant.id} Auth did not reconnect after database restart`)
+    assert(internalAuth(tenant, '/health').name === 'GoTrue', `${tenant.id} Auth did not reconnect after database restart`)
   }
   pass('A/B Postgres, Auth, and Storage data remain available after tenant database restarts')
 }
@@ -422,13 +565,6 @@ async function cleanup() {
       // The bucket might still contain an object after a failed assertion.
     }
   }
-  for (const { tenant, id } of users) {
-    try {
-      await adminFor(tenant).auth.admin.deleteUser(id)
-    } catch {
-      // Keep the main verification result visible if a local Auth cleanup fails.
-    }
-  }
   for (const client of clients) {
     try {
       await client.removeAllChannels()
@@ -440,12 +576,16 @@ async function cleanup() {
 }
 
 try {
-  assert(phase === 'all' || phase === 'persistence', `Unknown phase: ${phase}`)
-  if (phase === 'persistence') {
+  assert(['all', 'persistence', 'roles'].includes(phase), `Unknown phase: ${phase}`)
+  if (phase === 'roles') {
+    await verifyViewerAndEditor()
+  } else if (phase === 'persistence') {
     await verifyPersistence()
   } else {
     await assertIdentityRows()
+    await verifyProjectLoginClosed()
     await verifyAuthAndRls()
+    await verifyViewerAndEditor()
     await verifyRealtime()
     await verifyStorageAndFunctions()
     await verifyPersistence()
