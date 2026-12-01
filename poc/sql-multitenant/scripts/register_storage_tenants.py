@@ -10,7 +10,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from common import load_env
+from common import tenant_configs, tenant_env
 
 
 TENANTS = (
@@ -42,15 +42,15 @@ def api_request(method: str, path: str, env: dict[str, str], body: dict[str, Any
 
 
 def payload(tenant: dict[str, str], env: dict[str, str]) -> dict[str, Any]:
-    suffix = tenant["suffix"]
+    prefix = tenant.get("tenant_prefix", f"TENANT_{tenant['suffix']}")
     return {
-        "anonKey": env[f"TENANT_{suffix}_ANON_KEY"],
+        "anonKey": env[f"{prefix}_ANON_KEY"],
         "databaseUrl": (
-            f"postgres://supabase_storage_admin:{env[f'TENANT_{suffix}_ADMIN_PASSWORD']}"
-            f"@{tenant['host']}:5432/{env.get(f'TENANT_{suffix}_DB_NAME', tenant['db'])}"
+            f"postgres://supabase_storage_admin:{env[f'{prefix}_ADMIN_PASSWORD']}"
+            f"@{tenant['host']}:5432/{env.get(f'{prefix}_DB_NAME', tenant['db'])}"
         ),
-        "jwtSecret": env[f"TENANT_{suffix}_JWT_SECRET"],
-        "serviceKey": env[f"TENANT_{suffix}_SERVICE_ROLE_KEY"],
+        "jwtSecret": env[f"{prefix}_JWT_SECRET"],
+        "serviceKey": env[f"{prefix}_SERVICE_ROLE_KEY"],
         "fileSizeLimit": 52428800,
         "features": {"imageTransformation": {"enabled": True}},
     }
@@ -70,12 +70,18 @@ def verify_tenant(tenant: dict[str, str], env: dict[str, str]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeat", action="store_true", help="upsert both tenant configs twice")
+    parser.add_argument("--tenant-id", help="register only this project")
     args = parser.parse_args()
     try:
-        env = load_env()
+        tenants = tenant_configs(TENANTS)
+        if args.tenant_id:
+            tenants = [tenant for tenant in tenants if tenant["id"] == args.tenant_id]
+            if not tenants:
+                raise ValueError(f"Unknown project: {args.tenant_id}")
         rounds = 2 if args.repeat else 1
         for round_number in range(1, rounds + 1):
-            for tenant in TENANTS:
+            for tenant in tenants:
+                env = tenant_env(tenant)
                 status, _ = api_request("PUT", f"/tenants/{tenant['id']}", env, payload(tenant, env))
                 if status not in (200, 201, 204):
                     raise RuntimeError(f"Storage tenant {tenant['id']} returned HTTP {status}")
