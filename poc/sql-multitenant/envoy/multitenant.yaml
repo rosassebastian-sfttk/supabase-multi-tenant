@@ -48,13 +48,6 @@ static_resources:
                             value: "%DOWNSTREAM_LOCAL_PORT%"
                           append_action: OVERWRITE_IF_EXISTS_OR_ADD
                       routes:
-                        - name: project_a_auth
-                          match:
-                            prefix: /auth/v1/
-                          route:
-                            cluster: auth_a
-                            prefix_rewrite: /
-                            timeout: 30s
                         - name: project_a_graphql
                           match:
                             prefix: /graphql/v1
@@ -117,13 +110,6 @@ static_resources:
                       cors: *cors
                       request_headers_to_add: *trusted_tenant_headers
                       routes:
-                        - name: project_b_auth
-                          match:
-                            prefix: /auth/v1/
-                          route:
-                            cluster: auth_b
-                            prefix_rewrite: /
-                            timeout: 30s
                         - name: project_b_graphql
                           match:
                             prefix: /graphql/v1
