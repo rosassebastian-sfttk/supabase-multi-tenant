@@ -41,7 +41,7 @@ check_prerequisites() {
   }
   python3 - <<'PY'
 import socket
-for hostname in ("poc-a.localhost", "poc-b.localhost"):
+for hostname in ("poc-a.localhost", "poc-b.localhost", "identity.localhost"):
     addresses = {item[4][0] for item in socket.getaddrinfo(hostname, None)}
     if not addresses or any(not address.startswith(("127.", "::1")) for address in addresses):
         raise SystemExit(f"{hostname} must resolve only to loopback addresses; got {addresses}")
@@ -71,12 +71,15 @@ case "${1:-help}" in
     compose config --quiet
     compose up -d --wait metadata-db control-db postgres-a postgres-b supavisor realtime rustfs imgproxy
     POC_STACK=full python3 scripts/ensure_bucket.py
-    compose up -d --wait auth-a auth-b rest-a rest-b storage meta-a meta-b functions-a functions-b studio-a studio-b api-gw test-client
+    compose exec -T control-db psql -X -U postgres -v ON_ERROR_STOP=1 <init/identity.sql
+    compose up -d --wait auth-identity auth-a auth-b rest-a rest-b storage meta-a meta-b functions-a functions-b studio-a studio-b api-gw test-client
     POC_STACK=full python3 scripts/register_tenants.py --repeat
     POC_STACK=full python3 scripts/register_storage_tenants.py --repeat
     POC_STACK=full python3 scripts/register_realtime_tenants.py --repeat
     POC_STACK=full python3 scripts/prepare_test_fixtures.py
+    POC_STACK=full python3 scripts/seed_identity.py
     echo "PASS: Project A and B services are running"
+    echo "Identity:      http://identity.localhost:18000"
     echo "Project A API: http://poc-a.localhost:18000"
     echo "Project B API: http://poc-b.localhost:18000"
     echo "Studio A:      http://127.0.0.1:18010"
@@ -90,6 +93,8 @@ case "${1:-help}" in
     POC_STACK=full python3 scripts/register_storage_tenants.py --repeat
     POC_STACK=full python3 scripts/register_realtime_tenants.py --repeat
     POC_STACK=full python3 scripts/prepare_test_fixtures.py
+    POC_STACK=full python3 scripts/seed_identity.py
+    POC_STACK=full python3 scripts/verify_identity.py
     POC_STACK=full python3 scripts/verify.py
     node scripts/verify_services.mjs --phase all
     compose restart --timeout 30 postgres-a postgres-b
