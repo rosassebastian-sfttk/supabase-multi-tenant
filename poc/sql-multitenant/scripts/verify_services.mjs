@@ -369,6 +369,90 @@ async function verifyRealtimeReconnection() {
   pass('Realtime client reconnects and resumes delivery after forced disconnection')
 }
 
+async function verifyRealtimeUserScopedCDC() {
+  const a = userClients.get(A.id)
+
+  // Create a second user in project A using a fresh client so we don't disturb
+  // the first user's session.
+  const userBEmail = `realtime-cdc-b-${randomBytes(4).toString('hex')}@poc-a.local`
+  const signUpClient = clientFor(A)
+  const { data: signUpB, error: signUpErrorB } = await signUpClient.auth.signUp({
+    email: userBEmail,
+    password: 'test-password-123',
+  })
+  assert(!signUpErrorB, `Failed to create second project A user: ${signUpErrorB?.message}`)
+  const userB = signUpB.user
+  assert(userB, 'Second project A user was not returned')
+
+  // Authenticate a second client for the new user.
+  const clientB = clientFor(A)
+  const { data: signInB, error: signInErrorB } = await clientB.auth.signInWithPassword({
+    email: userBEmail,
+    password: 'test-password-123',
+  })
+  assert(!signInErrorB, `Failed to sign in second project A user: ${signInErrorB?.message}`)
+  const tokenB = signInB.session.access_token
+  await clientB.realtime.setAuth(tokenB)
+  await a.client.realtime.setAuth(a.token)
+
+  const runId = `user-cdc-${randomBytes(6).toString('hex')}`
+  const receivedA = []
+  const receivedB = []
+
+  const channelA = a.client.channel(runId, {
+    config: {
+      postgres_changes_options: { wait: true, timeout: 12000 },
+    },
+  })
+  channelA.on('postgres_changes', {
+    event: 'INSERT', schema: 'public', table: 'tenant_owned_records', filter: `owner_id=eq.${a.user.id}`,
+  }, (payload) => receivedA.push(payload.new))
+  channels.push(channelA)
+
+  const channelB = clientB.channel(runId, {
+    config: {
+      postgres_changes_options: { wait: true, timeout: 12000 },
+    },
+  })
+  channelB.on('postgres_changes', {
+    event: 'INSERT', schema: 'public', table: 'tenant_owned_records', filter: `owner_id=eq.${userB.id}`,
+  }, (payload) => receivedB.push(payload.new))
+  channels.push(channelB)
+
+  await Promise.all([
+    subscribeWithRetry(channelA, 'user A CDC channel'),
+    subscribeWithRetry(channelB, 'user B CDC channel'),
+  ])
+
+  // Each user inserts a row owned by themselves.
+  const probeA = `user-a-cdc-${runId}`
+  const probeB = `user-b-cdc-${runId}`
+  const { error: insertErrorA } = await a.client
+    .from('tenant_owned_records')
+    .insert({ owner_id: a.user.id, project_id: A.id, payload: probeA })
+  assert(!insertErrorA, `User A CDC insert failed: ${insertErrorA?.message}`)
+
+  const { error: insertErrorB } = await clientB
+    .from('tenant_owned_records')
+    .insert({ owner_id: userB.id, project_id: A.id, payload: probeB })
+  assert(!insertErrorB, `User B CDC insert failed: ${insertErrorB?.message}`)
+
+  await waitUntil(
+    () => receivedA.some((row) => row.payload === probeA),
+    'user A receives only their own change',
+  )
+  await waitUntil(
+    () => receivedB.some((row) => row.payload === probeB),
+    'user B receives only their own change',
+  )
+
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 700))
+  assert(!receivedA.some((row) => row.payload === probeB), 'User A received user B change')
+  assert(!receivedB.some((row) => row.payload === probeA), 'User B received user A change')
+
+  pass('Realtime Postgres Changes are scoped to individual users within a project')
+}
+
 async function ensureBucket(admin, bucket, isPublic) {
   const { data, error } = await admin.storage.listBuckets()
   assert(!error, `Could not list Storage buckets: ${error?.message}`)
@@ -549,6 +633,7 @@ try {
     await verifyRealtime()
     await verifyPrivateChannels()
     await verifyRealtimeReconnection()
+    await verifyRealtimeUserScopedCDC()
     await verifyStorageAndFunctions()
     await verifyPersistence()
   }
