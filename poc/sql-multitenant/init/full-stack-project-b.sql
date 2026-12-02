@@ -55,3 +55,32 @@ CREATE TABLE IF NOT EXISTS public.tenant_owned_records (
   payload text NOT NULL
 );
 ALTER TABLE public.tenant_owned_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.tenant_owned_records REPLICA IDENTITY FULL;
+
+-- Allow authenticated users to manage only rows they own. Realtime Postgres
+-- Changes will respect these policies when the tenant is configured with a
+-- non-BYPASSRLS replication user.
+DROP POLICY IF EXISTS tenant_owned_records_select_b ON public.tenant_owned_records;
+CREATE POLICY tenant_owned_records_select_b
+  ON public.tenant_owned_records FOR SELECT TO authenticated
+  USING ((SELECT auth.uid()) = owner_id);
+
+DROP POLICY IF EXISTS tenant_owned_records_insert_b ON public.tenant_owned_records;
+CREATE POLICY tenant_owned_records_insert_b
+  ON public.tenant_owned_records FOR INSERT TO authenticated
+  WITH CHECK ((SELECT auth.uid()) = owner_id);
+
+DROP POLICY IF EXISTS tenant_owned_records_update_b ON public.tenant_owned_records;
+CREATE POLICY tenant_owned_records_update_b
+  ON public.tenant_owned_records FOR UPDATE TO authenticated
+  USING ((SELECT auth.uid()) = owner_id)
+  WITH CHECK ((SELECT auth.uid()) = owner_id);
+
+DROP POLICY IF EXISTS tenant_owned_records_delete_b ON public.tenant_owned_records;
+CREATE POLICY tenant_owned_records_delete_b
+  ON public.tenant_owned_records FOR DELETE TO authenticated
+  USING ((SELECT auth.uid()) = owner_id);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.tenant_owned_records TO authenticated;
+GRANT SELECT ON public.tenant_owned_records TO anon;
+GRANT SELECT ON public.tenant_owned_records TO supabase_realtime_admin;

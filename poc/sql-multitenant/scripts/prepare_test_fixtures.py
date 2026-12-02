@@ -18,18 +18,10 @@ BEGIN
 END
 $$;
 
-ALTER TABLE public.tenant_owned_records ENABLE ROW LEVEL SECURITY;
-GRANT SELECT, INSERT ON public.tenant_owned_records TO authenticated;
-DROP POLICY IF EXISTS tenant_owned_records_select ON public.tenant_owned_records;
-CREATE POLICY tenant_owned_records_select
-  ON public.tenant_owned_records FOR SELECT TO authenticated
-  USING ((SELECT auth.uid()) = owner_id);
-DROP POLICY IF EXISTS tenant_owned_records_insert ON public.tenant_owned_records;
-CREATE POLICY tenant_owned_records_insert
-  ON public.tenant_owned_records FOR INSERT TO authenticated
-  WITH CHECK ((SELECT auth.uid()) = owner_id);
-
-ALTER TABLE public.tenant_owned_records REPLICA IDENTITY FULL;
+-- RLS policies and REPLICA IDENTITY are now defined in the per-project SQL
+-- files (full-stack-project-a.sql / full-stack-project-b.sql). This script only
+-- ensures the Realtime publication includes tenant_owned_records and refreshes
+-- the PostgREST schema cache.
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
@@ -42,6 +34,25 @@ BEGIN
       AND tablename = 'tenant_owned_records'
   ) THEN
     ALTER PUBLICATION supabase_realtime ADD TABLE public.tenant_owned_records;
+  END IF;
+END
+$$;
+
+-- Private Realtime channels are authorized by RLS policies on realtime.messages.
+-- Authenticated users may read and send broadcast/presence messages on private
+-- channels in their own tenant database; anon users get no access.
+DO $$
+BEGIN
+  IF to_regclass('realtime.messages') IS NOT NULL THEN
+    DROP POLICY IF EXISTS poc_authenticated_private_read ON realtime.messages;
+    CREATE POLICY poc_authenticated_private_read
+      ON realtime.messages FOR SELECT TO authenticated
+      USING (extension IN ('broadcast', 'presence'));
+
+    DROP POLICY IF EXISTS poc_authenticated_private_write ON realtime.messages;
+    CREATE POLICY poc_authenticated_private_write
+      ON realtime.messages FOR INSERT TO authenticated
+      WITH CHECK (extension IN ('broadcast', 'presence'));
   END IF;
 END
 $$;
