@@ -18,7 +18,7 @@ def verify_tenants(client: RealtimeAdminClient, tenant_ids: tuple[str, ...]) -> 
     for tenant_id in tenant_ids:
         if tenant_id not in registered:
             raise RuntimeError(f"Realtime tenant {tenant_id} is not registered")
-        if not client.tenant_is_healthy(tenant_id):
+        if not client.wait_for_tenant_healthy(tenant_id):
             raise RuntimeError(f"Realtime tenant {tenant_id} is not healthy")
         print(f"PASS: Realtime tenant {tenant_id} is registered and healthy")
 
