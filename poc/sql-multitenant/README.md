@@ -68,6 +68,7 @@ Useful operations:
 ```sh
 ./scripts/full-stack.sh ps
 ./scripts/full-stack.sh logs api-gw
+./scripts/full-stack.sh unregister-realtime
 ./scripts/full-stack.sh stop
 ./scripts/full-stack.sh down
 ```
@@ -80,7 +81,9 @@ The successful run on 27 November 2026 reported:
 
 - Repeatable Supavisor tenant registration for A and B; session/transaction SQL routing; effective database, role, and project marker; rejection of invalid passwords, crossed credentials, changed usernames/database targets, and unknown tenants; per-tenant client limits; and recovery after Supavisor restart.
 - Separate A/B REST and GraphQL results; pgvector nearest-neighbor RPC; Auth accounts for the same email with distinct project user IDs; owner-scoped RLS; and rejection of another project's Auth/REST token.
-- Realtime Broadcast, Presence, and a published Postgres Changes table; A received its unique CDC probe and B did not. The JS verifier waits for the server to confirm the Postgres Changes subscription before sending the probe. This follows the [Realtime Postgres Changes guidance](https://supabase.com/docs/guides/realtime/postgres-changes); the fixture's row access is still governed by its database RLS policies.
+- Realtime Broadcast, Presence, and a published Postgres Changes table with owner-scoped RLS; A received its unique CDC probe and B did not. The JS verifier waits for the server to confirm the Postgres Changes subscription before sending the probe. This follows the [Realtime Postgres Changes guidance](https://supabase.com/docs/guides/realtime/postgres-changes); the fixture's row access is still governed by its database RLS policies.
+- Realtime private channel authorization: a project A user can join a private channel in project A, while a project B token is rejected.
+- Realtime reconnection: the client recovers message delivery after forced disconnection.
 - Shared Storage tenant registration; uploads and reads for same-named private objects in A/B; rejection of a cross-project credential; RustFS persistence; image transformation through imgproxy; and server-derived host routing despite a spoofed forwarded-host header.
 - Project-specific Edge Function invocation, each querying its assigned REST/Postgres project; cross-project JWT rejection; Studio health; and denial of internal Realtime, Storage, and postgres-meta routes through the public gateway.
 - A/B project marker, Auth health, and Storage object availability after restarting both project PostgreSQL containers.
@@ -89,7 +92,7 @@ The check scripts exit non-zero on a failed assertion. `verify` runs the SQL PoC
 
 ## Scope still open
 
-Passing these tests validates this A/B local base and only the behaviors listed above. It does not complete the final all-services acceptance criteria. In particular, the repository still needs a versioned inventory and acceptance matrix for Cron, Queues, logging/observability, and any other capabilities enabled by the selected fork; full Storage signed URL, replacement, deletion, and policy cases; private Realtime channel authorization and reconnection; Auth email/recovery/provider flows; managed Edge Function upload, per-project secret lifecycle, and update flow; admin authorization and project lifecycle; broad Studio authorization; and a clean-install export/restore proof including users, roles, extensions, functions, and Storage objects.
+Passing these tests validates this A/B local base and only the behaviors listed above. It does not complete the final all-services acceptance criteria. In particular, the repository still needs a versioned inventory and acceptance matrix for Cron, Queues, logging/observability, and any other capabilities enabled by the selected fork; full Storage signed URL, replacement, deletion, and policy cases; Auth email/recovery/provider flows; managed Edge Function upload, per-project secret lifecycle, and update flow; admin authorization and project lifecycle; broad Studio authorization; and a clean-install export/restore proof including users, roles, extensions, functions, and Storage objects.
 
 The current `tenant-probe` Edge Function is a test fixture. The two tenants are provisioned by scripts rather than a dynamic management service. The RLS tables are fixtures, not a claim that every future application table will automatically have safe policies. The stack has not been tested in Minikube or deployed to an external cluster. No cluster-specific configuration or credentials belong in this directory.
 
@@ -101,4 +104,6 @@ The current `tenant-probe` Edge Function is a test fixture. The two tenants are 
 - `envoy/multitenant.yaml`: exact-host HTTP/WebSocket routes and default-deny behavior.
 - `functions/tenant-probe/`: project-specific Edge Function fixture.
 - `scripts/register_*.py`: idempotent local Supavisor, Storage, and Realtime tenant registration.
-- `scripts/verify.py` and `scripts/verify_services.mjs`: SQL and service-level integration checks.
+- `scripts/realtime_admin.py`: reusable client for the Realtime admin tenant API; intended for use by both the static registration scripts and the future dynamic provisioning control plane.
+- `scripts/unregister_realtime_tenants.py`: remove A/B Realtime tenant registrations.
+- `scripts/verify.py`, `scripts/verify_realtime.py`, and `scripts/verify_services.mjs`: SQL and service-level integration checks.
