@@ -97,7 +97,8 @@ static_resources:
                           route:
                             cluster: realtime_api
                             prefix_rewrite: /socket/
-                            timeout: 30s
+                            timeout: 0s
+                            idle_timeout: 300s
                         - name: project_a_functions
                           match:
                             prefix: /functions/v1/
@@ -166,7 +167,8 @@ static_resources:
                           route:
                             cluster: realtime_api
                             prefix_rewrite: /socket/
-                            timeout: 30s
+                            timeout: 0s
+                            idle_timeout: 300s
                         - name: project_b_functions
                           match:
                             prefix: /functions/v1/

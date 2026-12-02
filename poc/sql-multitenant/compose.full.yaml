@@ -9,10 +9,13 @@ services:
       POSTGRES_PORT: "5432"
       PGPASSWORD: ${TENANT_A_ADMIN_PASSWORD:?Generate .env.dev first}
       PGDATABASE: ${TENANT_A_DB_NAME:-postgres}
+      TENANT_A_ADMIN_PASSWORD: ${TENANT_A_ADMIN_PASSWORD:?Generate .env.dev first}
+      TENANT_ADMIN_PASSWORD: ${TENANT_A_ADMIN_PASSWORD:?Generate .env.dev first}
       JWT_EXP: "3600"
     volumes:
       - ./init/00-bootstrap-supabase-roles.sh:/docker-entrypoint-initdb.d/00-bootstrap-supabase-roles.sh:ro
       - ./init/full-stack-project-a.sh:/docker-entrypoint-initdb.d/10-project-a.sh:ro
+      - ./init/zz-fix-authenticator-password.sh:/docker-entrypoint-initdb.d/zz-fix-authenticator-password.sh:ro
       - ../../docker/volumes/db/realtime.sql:/docker-entrypoint-initdb.d/migrations/99-realtime.sql:ro
       - ../../docker/volumes/db/webhooks.sql:/docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql:ro
       - ../../docker/volumes/db/roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:ro
@@ -32,6 +35,12 @@ services:
       - max_replication_slots=10
       - -c
       - max_wal_senders=10
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U supabase_admin -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
 
   postgres-b:
     environment:
@@ -41,10 +50,13 @@ services:
       POSTGRES_PORT: "5432"
       PGPASSWORD: ${TENANT_B_ADMIN_PASSWORD:?Generate .env.dev first}
       PGDATABASE: ${TENANT_B_DB_NAME:-postgres}
+      TENANT_B_ADMIN_PASSWORD: ${TENANT_B_ADMIN_PASSWORD:?Generate .env.dev first}
+      TENANT_ADMIN_PASSWORD: ${TENANT_B_ADMIN_PASSWORD:?Generate .env.dev first}
       JWT_EXP: "3600"
     volumes:
       - ./init/00-bootstrap-supabase-roles.sh:/docker-entrypoint-initdb.d/00-bootstrap-supabase-roles.sh:ro
       - ./init/full-stack-project-b.sh:/docker-entrypoint-initdb.d/10-project-b.sh:ro
+      - ./init/zz-fix-authenticator-password.sh:/docker-entrypoint-initdb.d/zz-fix-authenticator-password.sh:ro
       - ../../docker/volumes/db/realtime.sql:/docker-entrypoint-initdb.d/migrations/99-realtime.sql:ro
       - ../../docker/volumes/db/webhooks.sql:/docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql:ro
       - ../../docker/volumes/db/roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:ro
@@ -64,6 +76,12 @@ services:
       - max_replication_slots=10
       - -c
       - max_wal_senders=10
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U supabase_admin -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
 
   supavisor:
     environment:
