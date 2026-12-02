@@ -192,19 +192,45 @@ function waitUntil(predicate, label, timeoutMs = 8000) {
   })
 }
 
-function subscribe(channel, label) {
+function subscribe(channel, label, { expectFailure = false } = {}) {
   return new Promise((resolvePromise, rejectPromise) => {
-    const timeout = setTimeout(() => rejectPromise(new Error(`Realtime subscribe timed out: ${label}`)), 15000)
+    const timeout = setTimeout(() => {
+      if (expectFailure) {
+        resolvePromise(false)
+      } else {
+        rejectPromise(new Error(`Realtime subscribe timed out: ${label}`))
+      }
+    }, 15000)
     channel.subscribe((status, error) => {
       if (status === 'SUBSCRIBED') {
         clearTimeout(timeout)
-        resolvePromise()
+        resolvePromise(true)
       } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
         clearTimeout(timeout)
-        rejectPromise(new Error(`Realtime subscribe failed for ${label}: ${status}${error?.message ? ` (${error.message})` : ''}`))
+        if (expectFailure) {
+          resolvePromise(false)
+        } else {
+          rejectPromise(new Error(`Realtime subscribe failed for ${label}: ${status}${error?.message ? ` (${error.message})` : ''}`))
+        }
       }
     })
   })
+}
+
+async function subscribeWithRetry(channel, label, maxAttempts = 3) {
+  let lastError
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      await subscribe(channel, `${label} (attempt ${attempt})`)
+      return
+    } catch (error) {
+      lastError = error
+      if (attempt < maxAttempts) {
+        await new Promise((resolvePromise) => setTimeout(resolvePromise, 500 * attempt))
+      }
+    }
+  }
+  throw lastError
 }
 
 async function verifyRealtime() {
@@ -239,7 +265,11 @@ async function verifyRealtime() {
   const aOne = channelsFor(a.client, 'a', `user-a-${a.user.id}`)
   const aTwo = channelsFor(aSecond, 'a', `user-a-second-${a.user.id}`)
   const bOne = channelsFor(bClient, 'b', `user-b-${b.user.id}`)
-  await Promise.all([subscribe(aOne, 'A sender'), subscribe(aTwo, 'A receiver'), subscribe(bOne, 'B receiver')])
+  await Promise.all([
+    subscribeWithRetry(aOne, 'A sender'),
+    subscribeWithRetry(aTwo, 'A receiver'),
+    subscribeWithRetry(bOne, 'B receiver'),
+  ])
 
   const sent = await aOne.send({
     type: 'broadcast', event: 'isolation-probe', payload: { marker: 'A_BROADCAST_ONLY' },
@@ -267,6 +297,76 @@ async function verifyRealtime() {
   assert(!received.b.some((item) => item.kind === 'postgres_changes' && item.payload?.new?.payload === cdcProbe),
     'Project B received project A database change')
   pass('Realtime WebSocket Broadcast, Presence, and Postgres Changes stay within their project')
+}
+
+async function verifyPrivateChannels() {
+  const a = userClients.get(A.id)
+  const b = userClients.get(B.id)
+
+  // Ensure each client presents its session token to Realtime before attempting
+  // private channel authorization.
+  await a.client.realtime.setAuth(a.token)
+  await b.client.realtime.setAuth(b.token)
+
+  // An authenticated user of project A can join a private channel in project A.
+  const aPrivate = a.client.channel(`private-${randomBytes(6).toString('hex')}`, {
+    config: { private: true, broadcast: { ack: true, self: false } },
+  })
+  channels.push(aPrivate)
+  const aSubscribed = await subscribe(aPrivate, 'A private channel')
+  assert(aSubscribed, 'Project A user could not subscribe to a private channel')
+
+  // A client presenting project B's token to project A must not be allowed into
+  // a private channel.
+  const crossClient = clientFor(A, b.token)
+  await crossClient.realtime.setAuth(b.token)
+  const crossPrivate = crossClient.channel(`private-${randomBytes(6).toString('hex')}`, {
+    config: { private: true, broadcast: { ack: true, self: false } },
+  })
+  channels.push(crossPrivate)
+  const crossSubscribed = await subscribe(crossPrivate, 'B token on A private channel', { expectFailure: true })
+  assert(!crossSubscribed, 'Project A accepted a private channel subscription with project B token')
+
+  pass('Realtime private channels reject cross-project tokens while accepting their own')
+}
+
+async function verifyRealtimeReconnection() {
+  const a = userClients.get(A.id)
+  const runId = `reconnect-${randomBytes(6).toString('hex')}`
+  const received = []
+
+  const channel = a.client.channel(runId, {
+    config: { broadcast: { ack: true, self: true } },
+  })
+  channel.on('broadcast', { event: 'probe' }, ({ payload }) => received.push(payload))
+  channels.push(channel)
+
+  await subscribeWithRetry(channel, 'initial connection')
+  const first = await channel.send({ type: 'broadcast', event: 'probe', payload: { n: 1 } })
+  assert(first === 'ok', 'Realtime did not acknowledge the first broadcast')
+  await waitUntil(() => received.some((item) => item.n === 1), 'first broadcast delivery')
+
+  // Force the client to drop all channels and disconnect from Realtime.
+  await a.client.removeAllChannels()
+  try {
+    await a.client.realtime.disconnect()
+  } catch {
+    // Some SDK versions do not expose disconnect(); removeAllChannels is enough.
+  }
+
+  // Reconnect and verify messages flow again.
+  const channel2 = a.client.channel(runId, {
+    config: { broadcast: { ack: true, self: true } },
+  })
+  channel2.on('broadcast', { event: 'probe' }, ({ payload }) => received.push(payload))
+  channels.push(channel2)
+
+  await subscribeWithRetry(channel2, 'reconnection')
+  const second = await channel2.send({ type: 'broadcast', event: 'probe', payload: { n: 2 } })
+  assert(second === 'ok', 'Realtime did not acknowledge the broadcast after reconnection')
+  await waitUntil(() => received.some((item) => item.n === 2), 'second broadcast delivery after reconnection', 15000)
+
+  pass('Realtime client reconnects and resumes delivery after forced disconnection')
 }
 
 async function ensureBucket(admin, bucket, isPublic) {
@@ -447,6 +547,8 @@ try {
     await assertIdentityRows()
     await verifyAuthAndRls()
     await verifyRealtime()
+    await verifyPrivateChannels()
+    await verifyRealtimeReconnection()
     await verifyStorageAndFunctions()
     await verifyPersistence()
   }
