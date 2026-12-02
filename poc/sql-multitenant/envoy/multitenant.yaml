@@ -127,6 +127,12 @@ static_resources:
                                 regex: "^/auth/v1"
                               substitution: ""
                             timeout: 30s
+                        - name: identity_token_exchange
+                          match:
+                            prefix: /exchange/v1/token
+                          route:
+                            cluster: token_exchange
+                            timeout: 10s
                         - name: identity_default_deny
                           match:
                             prefix: /
@@ -222,6 +228,20 @@ static_resources:
                     socket_address:
                       address: auth-identity
                       port_value: 9999
+    - name: token_exchange
+      connect_timeout: 3s
+      type: STRICT_DNS
+      dns_lookup_family: V4_ONLY
+      lb_policy: ROUND_ROBIN
+      load_assignment:
+        cluster_name: token_exchange
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address:
+                      address: token-exchange
+                      port_value: 8080
     - name: auth_a
       connect_timeout: 3s
       type: STRICT_DNS
