@@ -42,7 +42,9 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from common import load_env
+import re
+
+from common import compose, load_env, require_compose_success
 
 
 DEFAULT_ADMIN_PORT = "14001"
@@ -165,6 +167,28 @@ class RealtimeAdminClient:
         data = response.get("data")
         return isinstance(data, dict) and data.get("healthy") is True
 
+    def wait_for_tenant_healthy(
+        self,
+        tenant_id: str,
+        timeout_seconds: int = 60,
+        interval_seconds: float = 2,
+    ) -> bool:
+        """Poll tenant health until it is healthy or the timeout expires.
+
+        Realtime connects to a newly registered tenant lazily, so the first
+        health check right after registration can report unhealthy.
+        """
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            try:
+                if self.tenant_is_healthy(tenant_id):
+                    return True
+            except RuntimeError:
+                pass
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(interval_seconds)
+
     def build_tenant_payload(
         self,
         *,
@@ -268,6 +292,53 @@ class RealtimeAdminClient:
                 return False
             raise
         return status in (200, 202, 204)
+
+
+def drop_tenant_replication_slots(
+    tenant_id: str,
+    db_host: str,
+    db_name: str,
+    db_user: str,
+    db_password: str,
+) -> None:
+    """Drop logical replication slots whose name contains the tenant id.
+
+    The tenant id is validated to only contain alphanumeric characters and
+    dashes before being interpolated into the SQL query.
+    """
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", tenant_id):
+        raise ValueError(f"Invalid tenant id for slot cleanup: {tenant_id}")
+
+    sql = f"""
+    DO $
+    DECLARE
+      slot text;
+    BEGIN
+      FOR slot IN
+        SELECT slot_name FROM pg_replication_slots
+        WHERE slot_name LIKE '%{tenant_id}%'
+      LOOP
+        PERFORM pg_drop_replication_slot(slot);
+      END LOOP;
+    END
+    $;
+    """
+    require_compose_success(
+        compose(
+            "exec",
+            "-e",
+            f"PGPASSWORD={db_password}",
+            db_host,
+            "psql",
+            "-U",
+            db_user,
+            "-d",
+            db_name,
+            "-c",
+            sql,
+        ),
+        f"drop replication slots for {tenant_id}",
+    )
 
 
 def client_from_env() -> RealtimeAdminClient:

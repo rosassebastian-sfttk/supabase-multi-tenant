@@ -12,10 +12,25 @@ import argparse
 import sys
 
 from common import load_env
-from realtime_admin import RealtimeAdminClient
+from realtime_admin import RealtimeAdminClient, drop_tenant_replication_slots
 
 
 DEFAULT_TENANTS = ("poc-a", "poc-b")
+
+# Map the local A/B tenants to their PostgreSQL service and credentials so that
+# replication slots can be cleaned up after unregistering.
+TENANT_DB_CONFIG = {
+    "poc-a": {
+        "db_host": "postgres-a",
+        "db_name_env": "TENANT_A_DB_NAME",
+        "db_password_env": "TENANT_A_ADMIN_PASSWORD",
+    },
+    "poc-b": {
+        "db_host": "postgres-b",
+        "db_name_env": "TENANT_B_DB_NAME",
+        "db_password_env": "TENANT_B_ADMIN_PASSWORD",
+    },
+}
 
 
 def main() -> int:
@@ -29,6 +44,11 @@ def main() -> int:
         "--ignore-missing",
         action="store_true",
         help="do not fail if a tenant is not registered",
+    )
+    parser.add_argument(
+        "--cleanup-slots",
+        action="store_true",
+        help="also drop logical replication slots owned by the tenant",
     )
     args = parser.parse_args()
 
@@ -50,6 +70,19 @@ def main() -> int:
                 f"PASS: Realtime tenant {tenant_id} "
                 f"{'unregistered' if deleted else 'was not registered'}"
             )
+
+            if args.cleanup_slots and tenant_id in TENANT_DB_CONFIG:
+                config = TENANT_DB_CONFIG[tenant_id]
+                db_name = env.get(config["db_name_env"], "postgres")
+                db_password = env[config["db_password_env"]]
+                drop_tenant_replication_slots(
+                    tenant_id=tenant_id,
+                    db_host=config["db_host"],
+                    db_name=db_name,
+                    db_user="supabase_admin",
+                    db_password=db_password,
+                )
+                print(f"PASS: replication slots cleaned up for {tenant_id}")
     except Exception as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1
