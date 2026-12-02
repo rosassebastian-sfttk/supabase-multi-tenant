@@ -55,7 +55,7 @@ def register_and_verify(
             f"got {stored.get('external_id')!r}"
         )
 
-    if not client.tenant_is_healthy(config["tenant_id"]):
+    if not client.wait_for_tenant_healthy(config["tenant_id"]):
         raise RuntimeError(f"Realtime tenant {config['tenant_id']} is not healthy")
 
 

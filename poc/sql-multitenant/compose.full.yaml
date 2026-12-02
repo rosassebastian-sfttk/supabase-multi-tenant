@@ -16,6 +16,7 @@ services:
       - ./init/00-bootstrap-supabase-roles.sh:/docker-entrypoint-initdb.d/00-bootstrap-supabase-roles.sh:ro
       - ./init/full-stack-project-a.sh:/docker-entrypoint-initdb.d/10-project-a.sh:ro
       - ./init/zz-fix-authenticator-password.sh:/docker-entrypoint-initdb.d/zz-fix-authenticator-password.sh:ro
+      - ./init/zz-fix-realtime-schema-permissions.sh:/docker-entrypoint-initdb.d/zz-fix-realtime-schema-permissions.sh:ro
       - ../../docker/volumes/db/realtime.sql:/docker-entrypoint-initdb.d/migrations/99-realtime.sql:ro
       - ../../docker/volumes/db/webhooks.sql:/docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql:ro
       - ../../docker/volumes/db/roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:ro
@@ -57,6 +58,7 @@ services:
       - ./init/00-bootstrap-supabase-roles.sh:/docker-entrypoint-initdb.d/00-bootstrap-supabase-roles.sh:ro
       - ./init/full-stack-project-b.sh:/docker-entrypoint-initdb.d/10-project-b.sh:ro
       - ./init/zz-fix-authenticator-password.sh:/docker-entrypoint-initdb.d/zz-fix-authenticator-password.sh:ro
+      - ./init/zz-fix-realtime-schema-permissions.sh:/docker-entrypoint-initdb.d/zz-fix-realtime-schema-permissions.sh:ro
       - ../../docker/volumes/db/realtime.sql:/docker-entrypoint-initdb.d/migrations/99-realtime.sql:ro
       - ../../docker/volumes/db/webhooks.sql:/docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql:ro
       - ../../docker/volumes/db/roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:ro
