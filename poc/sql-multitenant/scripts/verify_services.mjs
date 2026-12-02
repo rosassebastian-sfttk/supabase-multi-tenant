@@ -442,6 +442,100 @@ async function createStranger() {
   return { email, password }
 }
 
+function composeExec(service, args, input) {
+  return execFileSync('docker', ['compose', '--project-name', 'supabase-multitenant-dev', '--env-file', '.env.dev',
+    '--file', 'compose.yaml', '--file', 'compose.full.yaml', 'exec', '-T', service, ...args],
+  { cwd: projectDir, encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] })
+}
+const controlSql = (sql) => composeExec('control-db', ['psql', '-U', 'postgres', '-X', '-At', '--set=ON_ERROR_STOP=1'], sql)
+// Connects as the Token Exchange's own database role, with the password from the container's env.
+function asExchangeRole(sql) {
+  try {
+    return { ok: true, out: composeExec('control-db', ['sh', '-c',
+      'PGPASSWORD="$TOKEN_EXCHANGE_DB_PASSWORD" psql -h control-db -U token_exchange -d postgres -X -At --set=ON_ERROR_STOP=1'], sql) }
+  } catch (error) {
+    return { ok: false, out: String(error.stderr ?? error.message) }
+  }
+}
+
+async function adminCall(method, path, payload) {
+  return responseJson(`http://127.0.0.1:${env.IDENTITY_ADMIN_PORT ?? '18030'}${path}`, {
+    method,
+    headers: { authorization: identityAdminAuth(), 'content-type': 'application/json' },
+    body: payload ? JSON.stringify(payload) : undefined,
+  })
+}
+
+async function verifyExchangeHardening() {
+  const claimsOf = (token) => JSON.parse(Buffer.from(token.split('.')[1], 'base64url'))
+
+  // Membership changes apply on the next exchange, for a session issued before the change.
+  const member = await createStranger()
+  const { body: session } = await login(member.email, member.password)
+  const memberId = session.user.id
+  try {
+    controlSql(`INSERT INTO identity.memberships VALUES ('${memberId}', 'poc-a', 'viewer')`)
+    const first = await exchange(session.access_token, A.id)
+    assert(first.response.status === 200 && claimsOf(first.body.access_token).role === 'viewer', 'new Membership was not applied at exchange')
+    controlSql(`UPDATE identity.memberships SET role = 'editor' WHERE member_id = '${memberId}' AND project = 'poc-a'`)
+    const changed = await exchange(session.access_token, A.id)
+    assert(changed.response.status === 200 && claimsOf(changed.body.access_token).role === 'editor', 'changed Role was not applied at the next exchange')
+    controlSql(`DELETE FROM identity.memberships WHERE member_id = '${memberId}' AND project = 'poc-a'`)
+    const revoked = await exchange(session.access_token, A.id)
+    assert(revoked.response.status === 403, `revoked Membership still exchanged (status ${revoked.response.status})`)
+
+    // Even with bad data in the table, the exchange only emits viewer or editor.
+    try {
+      controlSql(`ALTER TABLE identity.memberships DROP CONSTRAINT memberships_role_check;
+        INSERT INTO identity.memberships VALUES ('${memberId}', 'poc-a', 'service_role')`)
+      const bad = await exchange(session.access_token, A.id)
+      assert(bad.response.status === 403 && !bad.body?.access_token, `exchange issued a token for role service_role (status ${bad.response.status})`)
+    } finally {
+      controlSql(`DELETE FROM identity.memberships WHERE role NOT IN ('viewer','editor');
+        ALTER TABLE identity.memberships ADD CONSTRAINT memberships_role_check CHECK (role IN ('viewer','editor'))`)
+    }
+
+    // A banned, then deleted, Member is refused although the session token is still valid.
+    controlSql(`INSERT INTO identity.memberships VALUES ('${memberId}', 'poc-a', 'viewer')`)
+    assert((await exchange(session.access_token, A.id)).response.status === 200, 'Member could not exchange before the ban')
+    assert((await adminCall('PUT', `/admin/users/${memberId}`, { ban_duration: '1h' })).response.ok, 'could not ban the Member')
+    const banned = await exchange(session.access_token, A.id)
+    assert(banned.response.status === 403, `banned Member was not refused (status ${banned.response.status})`)
+    assert((await adminCall('DELETE', `/admin/users/${memberId}`)).response.ok, 'could not delete the Member')
+    const deleted = await exchange(session.access_token, A.id)
+    assert(deleted.response.status === 401, `deleted Member was not refused (status ${deleted.response.status})`)
+  } finally {
+    controlSql(`DELETE FROM identity.memberships WHERE member_id = '${memberId}'`)
+  }
+
+  // The exchange's database role can read Memberships and nothing more.
+  assert(asExchangeRole('SELECT count(*) FROM identity.memberships').ok, 'token_exchange cannot read Memberships')
+  assert(asExchangeRole('SELECT id, banned_until, deleted_at FROM auth.users LIMIT 1').ok, 'token_exchange cannot read Member status')
+  for (const [label, sql] of [
+    ['insert', "INSERT INTO identity.memberships VALUES (gen_random_uuid(), 'poc-a', 'editor')"],
+    ['update', "UPDATE identity.memberships SET role = 'editor'"],
+    ['delete', 'DELETE FROM identity.memberships'],
+    ['read password hashes', 'SELECT encrypted_password FROM auth.users LIMIT 1'],
+    ['write auth.users', 'UPDATE auth.users SET banned_until = NULL'],
+    ['read Storage data', 'SELECT count(*) FROM storage.buckets'],
+    ['create objects', 'CREATE TABLE public.exchange_probe (id int)'],
+  ]) {
+    const result = asExchangeRole(sql)
+    assert(!result.ok && /permission denied|does not exist/.test(result.out), `token_exchange could ${label}: ${result.out}`)
+  }
+  const flags = asExchangeRole("SELECT rolsuper OR rolcreaterole OR rolcreatedb FROM pg_roles WHERE rolname = 'token_exchange'")
+  assert(flags.out.trim() === 'f', 'token_exchange has elevated role attributes')
+
+  // The process holds the two Project secrets, the central verification secret, and nothing else secret.
+  const exchangeEnv = composeExec('token-exchange', ['env'])
+  const secretNames = exchangeEnv.split('\n').map((line) => line.split('=')[0]).filter((name) => /SECRET|KEY|PASSWORD/.test(name)).sort()
+  assert(secretNames.join() === 'IDENTITY_JWT_SECRET,TENANT_A_JWT_SECRET,TENANT_B_JWT_SECRET', `token-exchange holds unexpected secrets: ${secretNames}`)
+  for (const name of ['CONTROL_DB_PASSWORD', 'TENANT_A_ADMIN_PASSWORD', 'TENANT_A_SERVICE_ROLE_KEY', 'STORAGE_ADMIN_API_KEY']) {
+    assert(!exchangeEnv.includes(env[name]), `token-exchange can see ${name}`)
+  }
+  pass('Token Exchange: Membership changes apply at once, only viewer/editor issued, banned/deleted Members refused, read-only DB role, minimal secrets')
+}
+
 function waitUntil(predicate, label, timeoutMs = 8000) {
   return new Promise((resolvePromise, rejectPromise) => {
     const started = Date.now()
@@ -707,6 +801,7 @@ try {
   if (phase === 'roles') {
     await verifyViewerAndEditor()
     await verifyTokenExchange()
+    await verifyExchangeHardening()
   } else if (phase === 'persistence') {
     await verifyPersistence()
   } else {
@@ -715,6 +810,7 @@ try {
     await verifyAuthAndRls()
     await verifyViewerAndEditor()
     await verifyTokenExchange()
+    await verifyExchangeHardening()
     await verifyRealtime()
     await verifyStorageAndFunctions()
     await verifyPersistence()

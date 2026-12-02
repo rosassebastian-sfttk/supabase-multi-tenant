@@ -52,8 +52,16 @@ async function exchange(request) {
   }
   if (typeof project !== 'string' || !Object.hasOwn(SECRETS, project)) return [400, { error: 'unknown project' }]
 
-  const { rows } = await db.query('SELECT role FROM identity.memberships WHERE member_id = $1 AND project = $2', [member.sub, project])
-  const role = rows[0]?.role
+  // Checked on every exchange, so a deleted, banned or revoked Member loses access at the next exchange.
+  const { rows } = await db.query(
+    `SELECT u.banned_until > now() AS banned, m.role
+       FROM auth.users u LEFT JOIN identity.memberships m ON m.member_id = u.id AND m.project = $2
+      WHERE u.id = $1 AND u.deleted_at IS NULL`,
+    [member.sub, project],
+  )
+  if (!rows[0]) return [401, { error: 'member no longer exists' }]
+  if (rows[0].banned) return [403, { error: 'member is banned' }]
+  const role = rows[0].role
   if (!ROLES.includes(role)) return [403, { error: 'no membership in this project' }]
 
   const now = Math.floor(Date.now() / 1000)
