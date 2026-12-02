@@ -24,6 +24,10 @@ require_env() {
   fi
 }
 
+apply_identity_sql() {
+  compose exec -T control-db sh -c 'psql -X -U postgres -v ON_ERROR_STOP=1 -v exchange_password="$TOKEN_EXCHANGE_DB_PASSWORD"' <init/identity.sql
+}
+
 check_prerequisites() {
   command -v docker >/dev/null 2>&1 || { echo "Docker is required." >&2; exit 1; }
   command -v python3 >/dev/null 2>&1 || { echo "Python 3 is required." >&2; exit 1; }
@@ -71,8 +75,10 @@ case "${1:-help}" in
     compose config --quiet
     compose up -d --wait metadata-db control-db postgres-a postgres-b supavisor realtime rustfs imgproxy
     POC_STACK=full python3 scripts/ensure_bucket.py
-    compose exec -T control-db psql -X -U postgres -v ON_ERROR_STOP=1 <init/identity.sql
+    compose up -d --wait control-db
+    apply_identity_sql
     compose up -d --wait auth-identity token-exchange auth-a auth-b rest-a rest-b storage meta-a meta-b functions-a functions-b studio-a studio-b api-gw test-client
+    apply_identity_sql # auth.users exists now; grant the Token Exchange its status columns
     POC_STACK=full python3 scripts/register_tenants.py --repeat
     POC_STACK=full python3 scripts/register_storage_tenants.py --repeat
     POC_STACK=full python3 scripts/register_realtime_tenants.py --repeat
