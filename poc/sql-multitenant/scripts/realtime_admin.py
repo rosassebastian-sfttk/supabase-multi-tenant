@@ -1,5 +1,35 @@
 #!/usr/bin/env python3
-"""Reusable client for Supabase Realtime's admin tenant API."""
+"""Reusable client for Supabase Realtime's admin tenant API.
+
+This module is intentionally independent of the provisioning control plane.
+It can be imported by `register_realtime_tenants.py` today and by the dynamic
+project provisioning CLI once that PR lands.
+
+Control-plane integration contract
+----------------------------------
+When the dynamic provisioning PR is merged, its CLI only needs to import this
+module and call:
+
+    from realtime_admin import RealtimeAdminClient
+
+    client = RealtimeAdminClient(api_jwt_secret=env["REALTIME_API_JWT_SECRET"])
+    client.register_tenant(
+        tenant_id="<project-ref>",
+        display_name="<project-name>",
+        db_host="<postgres-service-name>",
+        db_name="postgres",
+        db_user="supabase_admin",
+        db_password="<tenant-admin-password>",
+        jwt_secret="<tenant-jwt-secret>",
+    )
+
+To remove a tenant:
+
+    client.unregister_tenant("<project-ref>")
+
+All methods are idempotent: registering an existing tenant updates its config,
+and unregistering a missing tenant returns False without raising.
+"""
 
 from __future__ import annotations
 

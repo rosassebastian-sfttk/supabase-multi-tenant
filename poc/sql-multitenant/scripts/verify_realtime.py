@@ -6,11 +6,27 @@ from __future__ import annotations
 import argparse
 import sys
 
-from common import load_env
+from common import compose, load_env, require_compose_success
 from realtime_admin import RealtimeAdminClient
 
 
 DEFAULT_TENANTS = ("poc-a", "poc-b")
+
+
+def verify_tenants(client: RealtimeAdminClient, tenant_ids: tuple[str, ...]) -> None:
+    registered = {tenant.get("external_id") for tenant in client.list_tenants()}
+    for tenant_id in tenant_ids:
+        if tenant_id not in registered:
+            raise RuntimeError(f"Realtime tenant {tenant_id} is not registered")
+        if not client.tenant_is_healthy(tenant_id):
+            raise RuntimeError(f"Realtime tenant {tenant_id} is not healthy")
+        print(f"PASS: Realtime tenant {tenant_id} is registered and healthy")
+
+
+def restart_realtime(timeout: int = 120) -> None:
+    print("Restarting realtime container...")
+    require_compose_success(compose("restart", "--timeout", "30", "realtime", timeout=timeout), "restarting realtime")
+    print("PASS: realtime container restarted")
 
 
 def main() -> int:
@@ -20,9 +36,14 @@ def main() -> int:
         nargs="*",
         help="tenant ids to verify (default: poc-a poc-b)",
     )
+    parser.add_argument(
+        "--restart",
+        action="store_true",
+        help="restart the realtime container and verify tenant persistence",
+    )
     args = parser.parse_args()
 
-    tenant_ids = args.tenant_ids if args.tenant_ids else list(DEFAULT_TENANTS)
+    tenant_ids = tuple(args.tenant_ids if args.tenant_ids else DEFAULT_TENANTS)
 
     try:
         env = load_env()
@@ -32,15 +53,14 @@ def main() -> int:
         )
         client.wait_for_api()
 
-        registered = {tenant.get("external_id") for tenant in client.list_tenants()}
-        for tenant_id in tenant_ids:
-            if tenant_id not in registered:
-                raise RuntimeError(f"Realtime tenant {tenant_id} is not registered")
-            if not client.tenant_is_healthy(tenant_id):
-                raise RuntimeError(f"Realtime tenant {tenant_id} is not healthy")
-            print(f"PASS: Realtime tenant {tenant_id} is registered and healthy")
+        verify_tenants(client, tenant_ids)
+        print("PASS: all requested Realtime tenants are registered and healthy")
 
-        print(f"PASS: all requested Realtime tenants are registered and healthy")
+        if args.restart:
+            restart_realtime()
+            client.wait_for_api()
+            verify_tenants(client, tenant_ids)
+            print("PASS: Realtime tenants persisted across realtime container restart")
     except Exception as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1
