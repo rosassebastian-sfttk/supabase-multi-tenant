@@ -63,24 +63,31 @@ ALTER TABLE public.tenant_owned_records REPLICA IDENTITY FULL;
 DROP POLICY IF EXISTS tenant_owned_records_select_b ON public.tenant_owned_records;
 CREATE POLICY tenant_owned_records_select_b
   ON public.tenant_owned_records FOR SELECT TO authenticated
-  USING ((SELECT auth.uid()) = owner_id);
+  USING (auth.uid() = owner_id);
 
 DROP POLICY IF EXISTS tenant_owned_records_insert_b ON public.tenant_owned_records;
 CREATE POLICY tenant_owned_records_insert_b
   ON public.tenant_owned_records FOR INSERT TO authenticated
-  WITH CHECK ((SELECT auth.uid()) = owner_id);
+  WITH CHECK (auth.uid() = owner_id);
 
 DROP POLICY IF EXISTS tenant_owned_records_update_b ON public.tenant_owned_records;
 CREATE POLICY tenant_owned_records_update_b
   ON public.tenant_owned_records FOR UPDATE TO authenticated
-  USING ((SELECT auth.uid()) = owner_id)
-  WITH CHECK ((SELECT auth.uid()) = owner_id);
+  USING (auth.uid() = owner_id)
+  WITH CHECK (auth.uid() = owner_id);
 
 DROP POLICY IF EXISTS tenant_owned_records_delete_b ON public.tenant_owned_records;
 CREATE POLICY tenant_owned_records_delete_b
   ON public.tenant_owned_records FOR DELETE TO authenticated
-  USING ((SELECT auth.uid()) = owner_id);
+  USING (auth.uid() = owner_id);
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.tenant_owned_records TO authenticated;
 GRANT SELECT ON public.tenant_owned_records TO anon;
 GRANT SELECT ON public.tenant_owned_records TO supabase_realtime_admin;
+
+-- Allow Realtime's replication role to read all rows for CDC without needing
+-- BYPASSRLS. User-scoped filtering happens at the channel subscription level.
+DROP POLICY IF EXISTS tenant_owned_records_realtime_select_b ON public.tenant_owned_records;
+CREATE POLICY tenant_owned_records_realtime_select_b
+  ON public.tenant_owned_records FOR SELECT TO supabase_realtime_admin
+  USING (true);
