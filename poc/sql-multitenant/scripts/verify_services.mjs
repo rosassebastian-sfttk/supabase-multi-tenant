@@ -321,6 +321,127 @@ async function verifyViewerAndEditor() {
   pass('viewer reads and cannot write (GRANT vs RLS told apart), editor writes, and later tables/functions follow the same rules in A and B')
 }
 
+// Central login -> Token Exchange -> per-Project supabase-js clients, all through the gateway.
+const identityBase = `http://identity.localhost:${env.API_GW_PORT}`
+const SEED_EMAIL = 'member@example.test'
+
+function signHs256(secret, claims) {
+  const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
+  const body = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64(claims)}`
+  return `${body}.${createHmac('sha256', secret).update(body).digest('base64url')}`
+}
+
+function login(email, password) {
+  return responseJson(`${identityBase}/auth/v1/token?grant_type=password`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  })
+}
+
+function exchange(sessionToken, project) {
+  return responseJson(`${identityBase}/exchange/v1/token`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${sessionToken}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ project }),
+  })
+}
+
+function clientWithToken(tenant, token) {
+  const client = createClient(tenant.base, tenant.anonKey, {
+    accessToken: async () => token,
+    auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
+  })
+  clients.add(client)
+  return client
+}
+
+async function verifyTokenExchange() {
+  const { body: session } = await login(SEED_EMAIL, env.SEED_MEMBER_PASSWORD)
+  assert(session?.access_token, 'seeded Member could not log in at the identity host')
+  const memberId = session.user.id
+
+  const tokens = {}
+  for (const tenant of [A, B]) {
+    const { response, body } = await exchange(session.access_token, tenant.id)
+    assert(response.status === 200, `${tenant.id} exchange failed: ${response.status}`)
+    tokens[tenant.id] = body.access_token
+    const claims = JSON.parse(Buffer.from(body.access_token.split('.')[1], 'base64url'))
+    assert(body.expires_in === claims.exp - claims.iat && body.expires_in <= 300, `${tenant.id} token lifetime is ${body.expires_in}s`)
+    assert(claims.sub === memberId, `${tenant.id} token sub is not the central Member ID`)
+    assert(claims.role === (tenant === A ? 'viewer' : 'editor'), `${tenant.id} token carries role ${claims.role}`)
+  }
+
+  // viewer in A: reads, cannot write
+  const inA = clientWithToken(A, tokens[A.id])
+  const { data: aRows, error: aRead } = await inA.from('tenant_probe').select('marker')
+  assert(!aRead && aRows?.[0]?.marker === A.marker, `Member could not read in A: ${aRead?.message}`)
+  const { error: aWrite } = await inA.from('tenant_owned_records')
+    .insert({ owner_id: memberId, project_id: A.id, payload: 'exchange-viewer' })
+  if (!isGrantFailure(aWrite)) adminSql(A, "DELETE FROM public.tenant_owned_records WHERE payload LIKE 'exchange-%'")
+  assert(isGrantFailure(aWrite), `Member could write in A: ${aWrite?.message}`)
+
+  // editor in B with the same login: reads, writes, owner-scoped by the central Member ID
+  const inB = clientWithToken(B, tokens[B.id])
+  const { data: bRows, error: bRead } = await inB.from('tenant_probe').select('marker')
+  assert(!bRead && bRows?.[0]?.marker === B.marker, `Member could not read in B: ${bRead?.message}`)
+  try {
+    const { error: bWrite } = await inB.from('tenant_owned_records')
+      .insert({ owner_id: memberId, project_id: B.id, payload: 'exchange-editor' })
+    assert(!bWrite, `Member could not write in B: ${bWrite?.message}`)
+    const { data: own } = await inB.from('tenant_owned_records').select('owner_id').eq('payload', 'exchange-editor')
+    assert(own?.length === 1 && own[0].owner_id === memberId, 'owner-scoped row did not use the central Member ID')
+    const { error: forged } = await inB.from('tenant_owned_records')
+      .insert({ owner_id: randomUUID(), project_id: B.id, payload: 'exchange-forged' })
+    assert(isRlsFailure(forged), `forged owner was not refused by RLS: ${forged?.message}`)
+  } finally {
+    for (const tenant of [A, B]) adminSql(tenant, "DELETE FROM public.tenant_owned_records WHERE payload LIKE 'exchange-%'")
+  }
+
+  // a token for A is rejected at B, and an expired token is rejected
+  const cross = await fetch(`${B.base}/rest/v1/tenant_probe?select=marker`, {
+    headers: { apikey: B.anonKey, authorization: `Bearer ${tokens[A.id]}` },
+  })
+  assert(cross.status === 401, `B accepted a token issued for A (status ${cross.status})`)
+  const past = Math.floor(Date.now() / 1000) - 60
+  const expired = signHs256(B.jwtSecret, { sub: memberId, role: 'editor', aud: 'authenticated', iat: past - 300, exp: past })
+  const old = await fetch(`${B.base}/rest/v1/tenant_probe?select=marker`, {
+    headers: { apikey: B.anonKey, authorization: `Bearer ${expired}` },
+  })
+  assert(old.status === 401, `B accepted an expired token (status ${old.status})`)
+
+  // refusals: unknown Project, bad or expired session, and a Member with no Membership
+  const unknown = await exchange(session.access_token, 'poc-c')
+  assert(unknown.response.status === 400, `unknown Project was not refused (status ${unknown.response.status})`)
+  const proto = await exchange(session.access_token, '__proto__')
+  assert(proto.response.status === 400, `__proto__ was not refused (status ${proto.response.status})`)
+  const bad = await exchange('not-a-token', A.id)
+  assert(bad.response.status === 401, `garbage session token was not refused (status ${bad.response.status})`)
+  const staleSession = signHs256(env.IDENTITY_JWT_SECRET, { sub: memberId, aud: 'authenticated', exp: past })
+  assert((await exchange(staleSession, A.id)).response.status === 401, 'expired session token was accepted')
+
+  const stranger = await createStranger()
+  const { body: strangerSession } = await login(stranger.email, stranger.password)
+  const refused = await exchange(strangerSession.access_token, A.id)
+  assert(refused.response.status === 403, `Member without Membership got status ${refused.response.status}`)
+  pass('one login: viewer in A, editor in B; 403 without Membership; unknown Project, cross-Project and expired tokens refused')
+}
+
+const strangers = []
+const identityAdminAuth = () => `Bearer ${signHs256(env.IDENTITY_JWT_SECRET, { role: 'service_role', aud: 'authenticated', exp: Math.floor(Date.now() / 1000) + 300 })}`
+async function createStranger() {
+  const email = `stranger-${randomUUID()}@example.test`
+  const password = randomBytes(12).toString('hex')
+  const { response, body } = await responseJson(`http://127.0.0.1:${env.IDENTITY_ADMIN_PORT ?? '18030'}/admin/users`, {
+    method: 'POST',
+    headers: { authorization: identityAdminAuth(), 'content-type': 'application/json' },
+    body: JSON.stringify({ email, password, email_confirm: true }),
+  })
+  assert(response.ok, `could not create a Member without Membership (status ${response.status})`)
+  strangers.push(body.id)
+  return { email, password }
+}
+
 function waitUntil(predicate, label, timeoutMs = 8000) {
   return new Promise((resolvePromise, rejectPromise) => {
     const started = Date.now()
@@ -544,6 +665,12 @@ async function verifyPersistence() {
 }
 
 async function cleanup() {
+  for (const id of strangers) {
+    await fetch(`http://127.0.0.1:${env.IDENTITY_ADMIN_PORT ?? '18030'}/admin/users/${id}`, {
+      method: 'DELETE',
+      headers: { authorization: identityAdminAuth() },
+    }).catch(() => {})
+  }
   for (const channel of channels) {
     try {
       await channel.unsubscribe()
@@ -579,6 +706,7 @@ try {
   assert(['all', 'persistence', 'roles'].includes(phase), `Unknown phase: ${phase}`)
   if (phase === 'roles') {
     await verifyViewerAndEditor()
+    await verifyTokenExchange()
   } else if (phase === 'persistence') {
     await verifyPersistence()
   } else {
@@ -586,6 +714,7 @@ try {
     await verifyProjectLoginClosed()
     await verifyAuthAndRls()
     await verifyViewerAndEditor()
+    await verifyTokenExchange()
     await verifyRealtime()
     await verifyStorageAndFunctions()
     await verifyPersistence()
