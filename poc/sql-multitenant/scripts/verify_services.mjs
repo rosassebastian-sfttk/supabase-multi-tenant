@@ -321,6 +321,21 @@ async function verifyViewerAndEditor() {
   pass('viewer reads and cannot write (GRANT vs RLS told apart), editor writes, and later tables/functions follow the same rules in A and B')
 }
 
+// Storage refuses both Roles until it gets grants, so this documents the gap; ticket 12 adds the real viewer/editor split.
+async function verifyViewerStorage() {
+  const bucket = `poc-viewer-${randomBytes(5).toString('hex')}`
+  for (const tenant of [A, B]) {
+    await ensureBucket(adminFor(tenant), bucket, false)
+    temporaryBuckets.push({ tenant, name: bucket })
+    for (const role of ['viewer', 'editor']) {
+      const { error } = await memberFor(tenant, randomUUID(), role).client.storage.from(bucket).upload(`${role}.txt`, 'write')
+      if (!error) temporaryObjects.push({ tenant, bucket, path: `${role}.txt` })
+      assert(/permission denied/.test(error?.message ?? ''), `${tenant.id} ${role} Storage upload: ${error?.message ?? 'was accepted'}`)
+    }
+  }
+  pass('Storage refuses viewer and editor tokens (no grants on schema storage yet; editor access is an open scope item)')
+}
+
 // Central login -> Token Exchange -> per-Project supabase-js clients, all through the gateway.
 const identityBase = `http://identity.localhost:${env.API_GW_PORT}`
 const SEED_EMAIL = 'member@example.test'
@@ -810,6 +825,7 @@ try {
   assert(['all', 'persistence', 'roles'].includes(phase), `Unknown phase: ${phase}`)
   if (phase === 'roles') {
     await verifyViewerAndEditor()
+    await verifyViewerStorage()
     await verifyTokenExchange()
     await verifyExchangeHardening()
   } else if (phase === 'persistence') {
@@ -819,6 +835,7 @@ try {
     await verifyProjectLoginClosed()
     await verifyAuthAndRls()
     await verifyViewerAndEditor()
+    await verifyViewerStorage()
     await verifyTokenExchange()
     await verifyExchangeHardening()
     await verifyRealtime()
