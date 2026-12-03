@@ -47,6 +47,26 @@ import re
 from common import compose, load_env, require_compose_success
 
 
+def sanitize_for_slot(value: str) -> str:
+    """Return a PostgreSQL-safe replication slot name fragment.
+
+    PostgreSQL slot names may only contain lowercase letters, digits, and
+    underscores. This replaces dashes with underscores and removes any other
+    characters that would be rejected by pg_create_physical_replication_slot /n    pg_create_logical_replication_slot.
+    """
+    return re.sub(r"[^a-z0-9_]", "_", value.lower())
+
+
+def slot_name_for(tenant_id: str) -> str:
+    """Default logical replication slot name for a Realtime tenant."""
+    return f"supabase_realtime_replication_slot_{sanitize_for_slot(tenant_id)}"
+
+
+def publication_name_for(tenant_id: str) -> str:
+    """Default publication name for a Realtime tenant."""
+    return f"supabase_realtime_{sanitize_for_slot(tenant_id)}"
+
+
 DEFAULT_ADMIN_PORT = "14001"
 
 # Limites por default, modificar de ser ncesario
@@ -206,8 +226,25 @@ class RealtimeAdminClient:
         poll_interval_ms: int = 100,
         poll_max_record_bytes: int = 1048576,
         ssl_enforced: bool = False,
+        slot_name: str | None = None,
+        publication: str | None = None,
     ) -> dict[str, Any]:
         """Build the payload expected by POST /api/tenants."""
+        settings: dict[str, Any] = {
+            "db_name": db_name,
+            "db_host": db_host,
+            "db_user": db_user,
+            "db_password": db_password,
+            "db_port": str(db_port),
+            "region": region,
+            "poll_interval_ms": poll_interval_ms,
+            "poll_max_record_bytes": poll_max_record_bytes,
+            "ssl_enforced": ssl_enforced,
+        }
+        if slot_name is not None:
+            settings["slot_name"] = slot_name
+        if publication is not None:
+            settings["publication"] = publication
         return {
             "tenant": {
                 "name": display_name,
@@ -218,17 +255,7 @@ class RealtimeAdminClient:
                 "extensions": [
                     {
                         "type": "postgres_cdc_rls",
-                        "settings": {
-                            "db_name": db_name,
-                            "db_host": db_host,
-                            "db_user": db_user,
-                            "db_password": db_password,
-                            "db_port": str(db_port),
-                            "region": region,
-                            "poll_interval_ms": poll_interval_ms,
-                            "poll_max_record_bytes": poll_max_record_bytes,
-                            "ssl_enforced": ssl_enforced,
-                        },
+                        "settings": settings,
                     }
                 ],
             }
@@ -251,6 +278,8 @@ class RealtimeAdminClient:
         poll_interval_ms: int = 100,
         poll_max_record_bytes: int = 1048576,
         ssl_enforced: bool = False,
+        slot_name: str | None = None,
+        publication: str | None = None,
     ) -> None:
         """Idempotently register (create or update) a Realtime tenant.
 
@@ -274,6 +303,8 @@ class RealtimeAdminClient:
             poll_interval_ms=poll_interval_ms,
             poll_max_record_bytes=poll_max_record_bytes,
             ssl_enforced=ssl_enforced,
+            slot_name=slot_name,
+            publication=publication,
         )
         status, _ = self.request("POST", "/api/tenants", payload)
         if status not in (200, 201):
@@ -300,20 +331,24 @@ def drop_tenant_replication_slots(
     db_name: str,
     db_user: str,
     db_password: str,
+    slot_name: str | None = None,
 ) -> None:
-    """Drop logical replication slots whose name contains the tenant id.
+    """Drop logical replication slots for a tenant.
 
-    The tenant id is validated to only contain alphanumeric characters and
-    dashes before being interpolated into the SQL query.
+    If slot_name is provided, only that slot is dropped. Otherwise all slots
+    whose name contains the tenant id are dropped.
     """
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", tenant_id):
         raise ValueError(f"Invalid tenant id for slot cleanup: {tenant_id}")
 
-    sql = f"""
-    SELECT pg_drop_replication_slot(slot_name)
-    FROM pg_replication_slots
-    WHERE slot_name LIKE '%{tenant_id}%';
-    """
+    if slot_name is not None:
+        sql = f"SELECT pg_drop_replication_slot('{slot_name}') WHERE EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = '{slot_name}');"
+    else:
+        sql = f"""
+        SELECT pg_drop_replication_slot(slot_name)
+        FROM pg_replication_slots
+        WHERE slot_name LIKE '%{tenant_id}%';
+        """
     require_compose_success(
         compose(
             "exec",
@@ -337,9 +372,10 @@ def drop_tenant_publication(
     db_name: str,
     db_user: str,
     db_password: str,
+    publication_name: str = "supabase_realtime",
 ) -> None:
     """Drop the Realtime publication if it exists in the tenant database."""
-    sql = "DROP PUBLICATION IF EXISTS supabase_realtime;"
+    sql = f"DROP PUBLICATION IF EXISTS {publication_name};"
     require_compose_success(
         compose(
             "exec",
@@ -354,7 +390,7 @@ def drop_tenant_publication(
             "-c",
             sql,
         ),
-        f"drop realtime publication in {db_name}",
+        f"drop realtime publication {publication_name} in {db_name}",
     )
 
 

@@ -21,6 +21,7 @@ from realtime_admin import (
     drop_tenant_publication,
     drop_tenant_realtime_schema,
     drop_tenant_replication_slots,
+    slot_name_for,
 )
 
 
@@ -65,6 +66,7 @@ def cleanup_tenant_database(tenant_id: str, env: dict[str, str]) -> None:
         db_name=db_config["db_name"],
         db_user=db_config["db_user"],
         db_password=db_config["db_password"],
+        slot_name=slot_name_for(tenant_id),
     )
     drop_tenant_publication(
         db_host=db_config["db_host"],

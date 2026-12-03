@@ -12,7 +12,7 @@ import argparse
 import sys
 
 from common import load_env
-from realtime_admin import RealtimeAdminClient
+from realtime_admin import RealtimeAdminClient, slot_name_for
 
 
 TENANTS = (
@@ -60,6 +60,7 @@ def register_tenant(tenant_id: str, env: dict[str, str], client: RealtimeAdminCl
         db_user=config["db_user"],
         db_password=config["db_password"],
         jwt_secret=config["jwt_secret"],
+        slot_name=slot_name_for(tenant_id),
     )
 
     stored = client.get_tenant(config["tenant_id"])
