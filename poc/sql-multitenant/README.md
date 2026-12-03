@@ -70,9 +70,24 @@ Useful operations:
 ./scripts/full-stack.sh logs api-gw
 ./scripts/full-stack.sh unregister-realtime           # keep database objects
 ./scripts/full-stack.sh unregister-realtime --cleanup # also drop slots, publication and realtime schema
+./scripts/full-stack.sh control-plane list
+./scripts/full-stack.sh control-plane verify
 ./scripts/full-stack.sh stop
 ./scripts/full-stack.sh down
 ```
+
+### Dynamic control plane
+
+`scripts/control_plane.py` (also reachable via `./scripts/full-stack.sh control-plane`) orchestrates the lifecycle of tenants across the shared services:
+
+```sh
+./scripts/full-stack.sh control-plane register          # register all known tenants
+./scripts/full-stack.sh control-plane register poc-a    # register a single tenant
+./scripts/full-stack.sh control-plane verify            # verify health of all tenants
+./scripts/full-stack.sh control-plane unregister --cleanup
+```
+
+The control plane reuses the registration logic from `register_tenants.py`, `register_storage_tenants.py`, and `register_realtime_tenants.py`. It is a local step toward the dynamic provisioning service shown in the architecture diagram.
 
 `stop` stops this stack. `down` removes only this stack's containers and network and retains named volumes. Neither command targets the original Supabase Compose project or the SQL-only PoC. There is intentionally no volume-deletion command in this script; inspect the Compose project and backups before manually deleting any data.
 
@@ -105,6 +120,7 @@ The current `tenant-probe` Edge Function is a test fixture. The two tenants are 
 - `envoy/multitenant.yaml`: exact-host HTTP/WebSocket routes and default-deny behavior.
 - `functions/tenant-probe/`: project-specific Edge Function fixture.
 - `scripts/register_*.py`: idempotent local Supavisor, Storage, and Realtime tenant registration.
-- `scripts/realtime_admin.py`: reusable client for the Realtime admin tenant API; intended for use by both the static registration scripts and the future dynamic provisioning control plane.
+- `scripts/control_plane.py`: orchestrates tenant lifecycle across Supavisor, Storage, and Realtime.
+- `scripts/realtime_admin.py`: reusable client for the Realtime admin tenant API; intended for use by both the static registration scripts and the control plane.
 - `scripts/unregister_realtime_tenants.py`: remove A/B Realtime tenant registrations.
 - `scripts/verify.py`, `scripts/verify_realtime.py`, and `scripts/verify_services.mjs`: SQL and service-level integration checks.

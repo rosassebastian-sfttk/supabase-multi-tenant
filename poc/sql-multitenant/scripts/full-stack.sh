@@ -120,6 +120,11 @@ case "${1:-help}" in
     shift
     POC_STACK=full python3 scripts/unregister_realtime_tenants.py --ignore-missing "$@"
     ;;
+  control-plane)
+    require_env
+    shift
+    POC_STACK=full python3 scripts/control_plane.py "$@"
+    ;;
   help|--help|-h)
     cat <<'HELP'
 Usage: scripts/full-stack.sh <command>
@@ -135,6 +140,7 @@ Usage: scripts/full-stack.sh <command>
   stop     Stop this stack while keeping its containers and volumes
   down     Remove this stack's containers and network, retaining all named volumes
   unregister-realtime [--cleanup]  Remove A/B Realtime tenant registrations; --cleanup also drops slots, publication and realtime schema
+  control-plane <cmd> [args]      Orchestrate tenant lifecycle (register|unregister|verify|list)
 
 The SQL-only PoC continues to use `docker compose up` and its separate `.env` file.
 HELP
