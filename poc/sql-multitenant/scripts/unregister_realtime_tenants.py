@@ -4,6 +4,10 @@ Remove Realtime tenant registrations for the local A/B projects.
 
 This script is the counterpart to register_realtime_tenants.py. It can be used
 when tearing down the stack or when re-provisioning Realtime from scratch.
+
+Use --cleanup to also drop Realtime replication slots, the publication, and the
+realtime schema from the tenant database so the tenant can be re-registered
+ cleanly.
 """
 
 from __future__ import annotations
@@ -12,7 +16,12 @@ import argparse
 import sys
 
 from common import load_env
-from realtime_admin import RealtimeAdminClient, drop_tenant_replication_slots
+from realtime_admin import (
+    RealtimeAdminClient,
+    drop_tenant_publication,
+    drop_tenant_realtime_schema,
+    drop_tenant_replication_slots,
+)
 
 
 DEFAULT_TENANTS = ("poc-a", "poc-b")
@@ -46,9 +55,15 @@ def main() -> int:
         help="do not fail if a tenant is not registered",
     )
     parser.add_argument(
+        "--cleanup",
+        action="store_true",
+        help="also drop Realtime replication slots, publication, and schema from the tenant database",
+    )
+    parser.add_argument(
         "--cleanup-slots",
         action="store_true",
-        help="also drop logical replication slots owned by the tenant",
+        dest="cleanup",
+        help="deprecated alias for --cleanup",
     )
     args = parser.parse_args()
 
@@ -71,18 +86,33 @@ def main() -> int:
                 f"{'unregistered' if deleted else 'was not registered'}"
             )
 
-            if args.cleanup_slots and tenant_id in TENANT_DB_CONFIG:
+            if args.cleanup and tenant_id in TENANT_DB_CONFIG:
                 config = TENANT_DB_CONFIG[tenant_id]
                 db_name = env.get(config["db_name_env"], "postgres")
                 db_password = env[config["db_password_env"]]
+                db_host = config["db_host"]
+                db_user = "supabase_admin"
+
                 drop_tenant_replication_slots(
                     tenant_id=tenant_id,
-                    db_host=config["db_host"],
+                    db_host=db_host,
                     db_name=db_name,
-                    db_user="supabase_admin",
+                    db_user=db_user,
                     db_password=db_password,
                 )
-                print(f"PASS: replication slots cleaned up for {tenant_id}")
+                drop_tenant_publication(
+                    db_host=db_host,
+                    db_name=db_name,
+                    db_user=db_user,
+                    db_password=db_password,
+                )
+                drop_tenant_realtime_schema(
+                    db_host=db_host,
+                    db_name=db_name,
+                    db_user=db_user,
+                    db_password=db_password,
+                )
+                print(f"PASS: Realtime database objects cleaned up for {tenant_id}")
     except Exception as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1

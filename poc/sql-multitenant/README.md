@@ -68,7 +68,8 @@ Useful operations:
 ```sh
 ./scripts/full-stack.sh ps
 ./scripts/full-stack.sh logs api-gw
-./scripts/full-stack.sh unregister-realtime
+./scripts/full-stack.sh unregister-realtime           # keep database objects
+./scripts/full-stack.sh unregister-realtime --cleanup # also drop slots, publication and realtime schema
 ./scripts/full-stack.sh stop
 ./scripts/full-stack.sh down
 ```

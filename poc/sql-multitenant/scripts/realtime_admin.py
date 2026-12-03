@@ -310,18 +310,9 @@ def drop_tenant_replication_slots(
         raise ValueError(f"Invalid tenant id for slot cleanup: {tenant_id}")
 
     sql = f"""
-    DO $
-    DECLARE
-      slot text;
-    BEGIN
-      FOR slot IN
-        SELECT slot_name FROM pg_replication_slots
-        WHERE slot_name LIKE '%{tenant_id}%'
-      LOOP
-        PERFORM pg_drop_replication_slot(slot);
-      END LOOP;
-    END
-    $;
+    SELECT pg_drop_replication_slot(slot_name)
+    FROM pg_replication_slots
+    WHERE slot_name LIKE '%{tenant_id}%';
     """
     require_compose_success(
         compose(
@@ -338,6 +329,62 @@ def drop_tenant_replication_slots(
             sql,
         ),
         f"drop replication slots for {tenant_id}",
+    )
+
+
+def drop_tenant_publication(
+    db_host: str,
+    db_name: str,
+    db_user: str,
+    db_password: str,
+) -> None:
+    """Drop the Realtime publication if it exists in the tenant database."""
+    sql = "DROP PUBLICATION IF EXISTS supabase_realtime;"
+    require_compose_success(
+        compose(
+            "exec",
+            "-e",
+            f"PGPASSWORD={db_password}",
+            db_host,
+            "psql",
+            "-U",
+            db_user,
+            "-d",
+            db_name,
+            "-c",
+            sql,
+        ),
+        f"drop realtime publication in {db_name}",
+    )
+
+
+def drop_tenant_realtime_schema(
+    db_host: str,
+    db_name: str,
+    db_user: str,
+    db_password: str,
+) -> None:
+    """Drop the Realtime-managed schema and all its objects from a tenant DB.
+
+    This removes schema_migrations, subscriptions, and migration state so the
+    tenant can be re-registered cleanly.
+    """
+    sql = "DROP SCHEMA IF EXISTS realtime CASCADE;"
+    require_compose_success(
+        compose(
+            "exec",
+            "-e",
+            f"PGPASSWORD={db_password}",
+            db_host,
+            "psql",
+            "-U",
+            db_user,
+            "-d",
+            db_name,
+            "-c",
+            sql,
+        ),
+        f"drop realtime schema in {db_name}",
     )
 
 
