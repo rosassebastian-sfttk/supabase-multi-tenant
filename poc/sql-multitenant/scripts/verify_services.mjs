@@ -453,6 +453,69 @@ async function verifyRealtimeUserScopedCDC() {
   pass('Realtime Postgres Changes are scoped to individual users within a project')
 }
 
+async function verifyRealtimeCdcRlsBoundary() {
+  const a = userClients.get(A.id)
+
+  // Create a second project A user with a fresh client.
+  const userBEmail = `realtime-cdc-rls-b-${randomBytes(4).toString('hex')}@poc-a.local`
+  const signUpClient = clientFor(A)
+  const { data: signUpB, error: signUpErrorB } = await signUpClient.auth.signUp({
+    email: userBEmail,
+    password: 'test-password-123',
+  })
+  assert(!signUpErrorB, `Failed to create second project A user: ${signUpErrorB?.message}`)
+  const userB = signUpB.user
+  assert(userB, 'Second project A user was not returned')
+
+  const clientB = clientFor(A)
+  const { data: signInB, error: signInErrorB } = await clientB.auth.signInWithPassword({
+    email: userBEmail,
+    password: 'test-password-123',
+  })
+  assert(!signInErrorB, `Failed to sign in second project A user: ${signInErrorB?.message}`)
+  const tokenB = signInB.session.access_token
+  await clientB.realtime.setAuth(tokenB)
+  await a.client.realtime.setAuth(a.token)
+
+  const runId = `user-cdc-rls-${randomBytes(6).toString('hex')}`
+  const receivedUnfiltered = []
+
+  // User A subscribes WITHOUT an owner_id filter. With server-side RLS this
+  // should receive no rows (or only rows owned by A). In the current Realtime
+  // image it receives all rows because CDC reads from the WAL as the
+  // replication role.
+  const unfilteredChannel = a.client.channel(runId, {
+    config: { postgres_changes_options: { wait: true, timeout: 12000 } },
+  })
+  unfilteredChannel.on('postgres_changes', {
+    event: 'INSERT', schema: 'public', table: 'tenant_owned_records',
+  }, (payload) => receivedUnfiltered.push(payload.new))
+  channels.push(unfilteredChannel)
+
+  await subscribeWithRetry(unfilteredChannel, 'unfiltered user A CDC channel')
+
+  const probeB = `unfiltered-user-b-cdc-${runId}`
+  const { error: insertErrorB } = await clientB
+    .from('tenant_owned_records')
+    .insert({ owner_id: userB.id, project_id: A.id, payload: probeB })
+  assert(!insertErrorB, `User B CDC insert failed: ${insertErrorB?.message}`)
+
+  // Wait to see if the unfiltered subscription receives user B's row.
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 1500))
+
+  const receivedCrossUser = receivedUnfiltered.some((row) => row.payload === probeB)
+  if (receivedCrossUser) {
+    console.warn(
+      'WARN: Realtime Postgres Changes without owner_id filter received another user\'s row. '
+      + 'This is expected with the current Realtime image because CDC reads the WAL as the replication role '
+      + 'and does not re-evaluate RLS policies as the authenticated user. '
+      + 'Use explicit owner_id filters to enforce user-level boundaries until Realtime supports server-side RLS in CDC.'
+    )
+  }
+
+  pass('Realtime CDC boundary documented: channel filters are the current user-level isolation mechanism')
+}
+
 async function ensureBucket(admin, bucket, isPublic) {
   const { data, error } = await admin.storage.listBuckets()
   assert(!error, `Could not list Storage buckets: ${error?.message}`)

@@ -95,6 +95,20 @@ The control plane reuses the registration logic from `register_tenants.py`, `reg
 
 The catalog snapshot is written to `.realtime-tenant-catalog.json` by default (configurable via `CONTROL_PLANE_CATALOG`). `restore` is run automatically at the start of `verify` so tenants survive a Realtime container restart.
 
+### Realtime security model
+
+This stack demonstrates **project-level isolation** (tenant A cannot see tenant B) and **user-level isolation through channel filters** (`owner_id=eq.<uuid>`). The verifier confirms both.
+
+It does **not** yet implement server-side RLS evaluation for Postgres Changes. Realtime's replication role reads the WAL directly, so row-level security policies are not evaluated again at the CDC boundary in the current `supabase/realtime:v2.148.3` image. A client that subscribes without an `owner_id` filter, or with another user's `owner_id`, could receive rows that REST/GraphQL would hide. The verifier includes a test that documents this behavior.
+
+The codebase is prepared for a future Realtime version that evaluates RLS as the authenticated user:
+
+- `supabase_realtime_admin` is created with `LOGIN REPLICATION NOBYPASSRLS`.
+- A dedicated `SELECT` policy allows it to read rows for CDC without bypassing RLS.
+- `zz-fix-realtime-schema-permissions.sh` grants it permissions on the `realtime` schema.
+
+Until Realtime natively evaluates RLS in CDC, enforce user-level boundaries by subscribing with explicit filters and validating `owner_id` in application code.
+
 `stop` stops this stack. `down` removes only this stack's containers and network and retains named volumes. Neither command targets the original Supabase Compose project or the SQL-only PoC. There is intentionally no volume-deletion command in this script; inspect the Compose project and backups before manually deleting any data.
 
 ## What `verify` exercises
