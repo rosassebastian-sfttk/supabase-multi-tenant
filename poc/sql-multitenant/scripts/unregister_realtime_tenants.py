@@ -42,6 +42,69 @@ TENANT_DB_CONFIG = {
 }
 
 
+def get_tenant_db_config(tenant_id: str, env: dict[str, str]) -> dict[str, str] | None:
+    if tenant_id not in TENANT_DB_CONFIG:
+        return None
+    config = TENANT_DB_CONFIG[tenant_id]
+    return {
+        "db_host": config["db_host"],
+        "db_name": env.get(config["db_name_env"], "postgres"),
+        "db_password": env[config["db_password_env"]],
+        "db_user": "supabase_admin",
+    }
+
+
+def cleanup_tenant_database(tenant_id: str, env: dict[str, str]) -> None:
+    """Drop Realtime slots, publication and schema from the tenant database."""
+    db_config = get_tenant_db_config(tenant_id, env)
+    if db_config is None:
+        return
+    drop_tenant_replication_slots(
+        tenant_id=tenant_id,
+        db_host=db_config["db_host"],
+        db_name=db_config["db_name"],
+        db_user=db_config["db_user"],
+        db_password=db_config["db_password"],
+    )
+    drop_tenant_publication(
+        db_host=db_config["db_host"],
+        db_name=db_config["db_name"],
+        db_user=db_config["db_user"],
+        db_password=db_config["db_password"],
+    )
+    drop_tenant_realtime_schema(
+        db_host=db_config["db_host"],
+        db_name=db_config["db_name"],
+        db_user=db_config["db_user"],
+        db_password=db_config["db_password"],
+    )
+
+
+def unregister_tenant(
+    tenant_id: str,
+    env: dict[str, str],
+    *,
+    cleanup: bool = False,
+    client: RealtimeAdminClient | None = None,
+) -> bool:
+    """Remove a Realtime tenant and optionally clean up its database objects."""
+    if client is None:
+        client = RealtimeAdminClient(
+            api_jwt_secret=env["REALTIME_API_JWT_SECRET"],
+            admin_port=env.get("REALTIME_ADMIN_PORT", "14001"),
+        )
+        client.wait_for_api()
+
+    deleted = client.unregister_tenant(tenant_id)
+    if cleanup:
+        cleanup_tenant_database(tenant_id, env)
+    return deleted
+
+
+def list_tenant_ids() -> list[str]:
+    return list(DEFAULT_TENANTS)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -78,40 +141,14 @@ def main() -> int:
         client.wait_for_api()
 
         for tenant_id in tenant_ids:
-            deleted = client.unregister_tenant(tenant_id)
+            deleted = unregister_tenant(tenant_id, env, cleanup=args.cleanup, client=client)
             if not deleted and not args.ignore_missing:
                 raise RuntimeError(f"Realtime tenant {tenant_id} was not found")
             print(
                 f"PASS: Realtime tenant {tenant_id} "
                 f"{'unregistered' if deleted else 'was not registered'}"
             )
-
-            if args.cleanup and tenant_id in TENANT_DB_CONFIG:
-                config = TENANT_DB_CONFIG[tenant_id]
-                db_name = env.get(config["db_name_env"], "postgres")
-                db_password = env[config["db_password_env"]]
-                db_host = config["db_host"]
-                db_user = "supabase_admin"
-
-                drop_tenant_replication_slots(
-                    tenant_id=tenant_id,
-                    db_host=db_host,
-                    db_name=db_name,
-                    db_user=db_user,
-                    db_password=db_password,
-                )
-                drop_tenant_publication(
-                    db_host=db_host,
-                    db_name=db_name,
-                    db_user=db_user,
-                    db_password=db_password,
-                )
-                drop_tenant_realtime_schema(
-                    db_host=db_host,
-                    db_name=db_name,
-                    db_user=db_user,
-                    db_password=db_password,
-                )
+            if args.cleanup:
                 print(f"PASS: Realtime database objects cleaned up for {tenant_id}")
     except Exception as error:
         print(f"FAIL: {error}", file=sys.stderr)

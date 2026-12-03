@@ -67,6 +67,43 @@ def verify_tenant(tenant: dict[str, str], env: dict[str, str]) -> None:
         raise RuntimeError(f"Storage tenant health check failed for {tenant['id']}")
 
 
+def get_tenant_config(tenant_id: str) -> dict[str, str]:
+    for tenant in TENANTS:
+        if tenant["id"] == tenant_id:
+            return tenant
+    raise ValueError(f"Unknown Storage tenant: {tenant_id}")
+
+
+def register_tenant(tenant_id: str, env: dict[str, str]) -> None:
+    """Register or update a single Storage tenant."""
+    tenant = get_tenant_config(tenant_id)
+    status, _ = api_request("PUT", f"/tenants/{tenant_id}", env, payload(tenant, env))
+    if status not in (200, 201, 204):
+        raise RuntimeError(f"Storage tenant {tenant_id} returned HTTP {status}")
+    verify_tenant(tenant, env)
+
+
+def verify_tenant_by_id(tenant_id: str, env: dict[str, str]) -> None:
+    """Verify a single Storage tenant."""
+    tenant = get_tenant_config(tenant_id)
+    verify_tenant(tenant, env)
+
+
+def unregister_tenant(tenant_id: str, env: dict[str, str]) -> bool:
+    """Remove a Storage tenant. Return True if it existed."""
+    try:
+        status, _ = api_request("DELETE", f"/tenants/{tenant_id}", env)
+    except RuntimeError as error:
+        if "HTTP 404" in str(error):
+            return False
+        raise
+    return status in (200, 202, 204)
+
+
+def list_tenant_ids() -> list[str]:
+    return [tenant["id"] for tenant in TENANTS]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeat", action="store_true", help="upsert both tenant configs twice")
@@ -75,12 +112,9 @@ def main() -> int:
         env = load_env()
         rounds = 2 if args.repeat else 1
         for round_number in range(1, rounds + 1):
-            for tenant in TENANTS:
-                status, _ = api_request("PUT", f"/tenants/{tenant['id']}", env, payload(tenant, env))
-                if status not in (200, 201, 204):
-                    raise RuntimeError(f"Storage tenant {tenant['id']} returned HTTP {status}")
-                verify_tenant(tenant, env)
-                print(f"PASS: Storage tenant {tenant['id']} registered and healthy (round {round_number})")
+            for tenant_id in list_tenant_ids():
+                register_tenant(tenant_id, env)
+                print(f"PASS: Storage tenant {tenant_id} registered and healthy (round {round_number})")
         return 0
     except Exception as error:
         print(f"FAIL: {error}", file=sys.stderr)

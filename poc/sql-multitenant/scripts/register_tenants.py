@@ -86,6 +86,57 @@ def validate_tenant(config: dict[str, Any], env: dict[str, str]) -> None:
         raise RuntimeError(f"Tenant {config['external_id']} has unexpected connection limits")
 
 
+def resolve_tenant_config(base_config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
+    config = dict(base_config)
+    config["db_database"] = env.get(config["db_database_env"], config["db_database"])
+    return config
+
+
+def register_tenant(tenant_id: str, env: dict[str, str]) -> None:
+    """Register or update a single Supavisor tenant."""
+    configs = {cfg["external_id"]: cfg for cfg in TENANTS}
+    if tenant_id not in configs:
+        raise ValueError(f"Unknown Supavisor tenant: {tenant_id}")
+    config = resolve_tenant_config(configs[tenant_id], env)
+    path = f"/api/tenants/{config['external_id']}"
+    status, _response = admin_request(
+        "PUT",
+        path,
+        env["SUPAVISOR_API_JWT_SECRET"],
+        tenant_payload(config, env),
+    )
+    if status not in (200, 201):
+        raise RuntimeError(f"Tenant {config['external_id']} returned HTTP {status}")
+    validate_tenant(config, env)
+
+
+def verify_tenant(tenant_id: str, env: dict[str, str]) -> None:
+    """Verify a single Supavisor tenant configuration."""
+    configs = {cfg["external_id"]: cfg for cfg in TENANTS}
+    if tenant_id not in configs:
+        raise ValueError(f"Unknown Supavisor tenant: {tenant_id}")
+    config = resolve_tenant_config(configs[tenant_id], env)
+    validate_tenant(config, env)
+
+
+def unregister_tenant(tenant_id: str, env: dict[str, str]) -> bool:
+    """Remove a Supavisor tenant. Return True if it existed."""
+    configs = {cfg["external_id"]: cfg for cfg in TENANTS}
+    if tenant_id not in configs:
+        raise ValueError(f"Unknown Supavisor tenant: {tenant_id}")
+    try:
+        status, _ = admin_request("DELETE", f"/api/tenants/{tenant_id}", env["SUPAVISOR_API_JWT_SECRET"])
+    except RuntimeError as error:
+        if "HTTP 404" in str(error):
+            return False
+        raise
+    return status in (200, 202, 204)
+
+
+def list_tenant_ids() -> list[str]:
+    return [cfg["external_id"] for cfg in TENANTS]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -100,22 +151,11 @@ def main() -> int:
         wait_for_api()
         rounds = 2 if args.repeat else 1
         for round_number in range(1, rounds + 1):
-            for base_config in TENANTS:
-                config = dict(base_config)
-                config["db_database"] = env.get(config["db_database_env"], config["db_database"])
-                path = f"/api/tenants/{config['external_id']}"
-                status, _response = admin_request(
-                    "PUT",
-                    path,
-                    env["SUPAVISOR_API_JWT_SECRET"],
-                    tenant_payload(config, env),
-                )
-                if status not in (200, 201):
-                    raise RuntimeError(f"Tenant {config['external_id']} returned HTTP {status}")
-                validate_tenant(config, env)
+            for tenant_id in list_tenant_ids():
+                register_tenant(tenant_id, env)
                 print(
-                    f"PASS: upserted {config['external_id']} "
-                    f"(round {round_number}, HTTP {status}; one DB user)"
+                    f"PASS: upserted {tenant_id} "
+                    f"(round {round_number}, HTTP 200/201; one DB user)"
                 )
     except Exception as error:
         print(f"FAIL: {error}", file=sys.stderr)
