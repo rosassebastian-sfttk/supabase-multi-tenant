@@ -166,7 +166,7 @@ function memberFor(tenant, id, role = 'editor') {
 }
 
 // Runs SQL as the Project admin through the internal network (not through the gateway).
-function adminSql(tenant, sql) {
+function adminSql(tenant, sql, user = 'postgres') {
   const suffix = tenant.label.toLowerCase()
   return execFileSync(
     'docker',
@@ -185,7 +185,7 @@ function adminSql(tenant, sql) {
       `postgres-${suffix}`,
       'psql',
       '-U',
-      'postgres',
+      user,
       '-d',
       env[`TENANT_${tenant.label}_DB_NAME`] ?? 'postgres',
       '-X',
@@ -470,6 +470,37 @@ async function verifyViewerAndEditor() {
         tenant,
         'DROP TABLE IF EXISTS public.late_table CASCADE; DROP FUNCTION IF EXISTS public.late_write();'
       )
+    }
+    adminSql(tenant, 'DROP EXTENSION IF EXISTS pg_trgm;')
+    try {
+      adminSql(tenant, 'CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA extensions;')
+      const canCall = (role) =>
+        adminSql(
+          tenant,
+          `SELECT has_function_privilege('${role}', 'extensions.similarity(text,text)', 'EXECUTE')`
+        ).trim()
+      assert(
+        canCall('anon') === 't' && canCall('authenticated') === 't',
+        `${tenant.id} an extension installed after setup is not callable by anon or authenticated`
+      )
+      // A table created by supabase_admin gets no viewer or editor grants, so it fails closed.
+      adminSql(
+        tenant,
+        'DROP TABLE IF EXISTS public.admin_late_table; CREATE TABLE public.admin_late_table (id int);',
+        'supabase_admin'
+      )
+      const privilege = (role, kind) =>
+        adminSql(
+          tenant,
+          `SELECT has_table_privilege('${role}', 'public.admin_late_table', '${kind}')`
+        ).trim()
+      assert(
+        privilege('viewer', 'SELECT') === 'f' && privilege('editor', 'INSERT') === 'f',
+        `${tenant.id} a table created by supabase_admin is open to viewer or editor`
+      )
+    } finally {
+      adminSql(tenant, 'DROP TABLE IF EXISTS public.admin_late_table;', 'supabase_admin')
+      adminSql(tenant, 'DROP EXTENSION IF EXISTS pg_trgm;')
     }
   }
   pass(
