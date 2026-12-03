@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { createClient } from '@supabase/supabase-js'
@@ -8,11 +8,14 @@ import { createClient } from '@supabase/supabase-js'
 const projectDir = resolve(import.meta.dirname, '..')
 const rolesSql = await readFile(resolve(projectDir, 'init/roles-viewer-editor.sql'), 'utf8')
 const env = parseEnv(await readFile(resolve(projectDir, '.env.dev'), 'utf8'))
-const phase = process.argv.includes('--phase') ? process.argv[process.argv.indexOf('--phase') + 1] : 'all'
+const phase = process.argv.includes('--phase')
+  ? process.argv[process.argv.indexOf('--phase') + 1]
+  : 'all'
 
 function parseEnv(source) {
   return Object.fromEntries(
-    source.split(/\r?\n/)
+    source
+      .split(/\r?\n/)
       .map((line) => line.trim())
       .filter((line) => line && !line.startsWith('#'))
       .map((line) => {
@@ -87,22 +90,26 @@ async function responseJson(url, init = {}) {
 async function assertIdentityRows() {
   for (const tenant of [A, B]) {
     const client = clientFor(tenant)
-    const { data, error } = await client
-      .from('tenant_probe')
-      .select('project_id,marker')
+    const { data, error } = await client.from('tenant_probe').select('project_id,marker')
     assert(!error, `${tenant.id} REST query failed: ${error?.message}`)
     assert(data?.length === 1, `${tenant.id} REST returned an unexpected row count`)
-    assert(data[0].project_id === tenant.id && data[0].marker === tenant.marker,
-      `${tenant.id} REST returned another project's marker`)
+    assert(
+      data[0].project_id === tenant.id && data[0].marker === tenant.marker,
+      `${tenant.id} REST returned another project's marker`
+    )
 
     const { data: nearest, error: vectorError } = await client.rpc('nearest_vector_probe', {
       query_embedding: tenant.id === A.id ? '[1,0,0]' : '[0,1,0]',
     })
     assert(!vectorError, `${tenant.id} pgvector RPC failed: ${vectorError?.message}`)
-    assert(nearest?.length === 1 && nearest[0].project_id === tenant.id,
-      `${tenant.id} pgvector search returned another project`)
+    assert(
+      nearest?.length === 1 && nearest[0].project_id === tenant.id,
+      `${tenant.id} pgvector search returned another project`
+    )
   }
-  pass('A and B REST queries and pgvector nearest-neighbor RPC return only their own database markers')
+  pass(
+    'A and B REST queries and pgvector nearest-neighbor RPC return only their own database markers'
+  )
 
   for (const tenant of [A, B]) {
     const { response, body } = await responseJson(`${tenant.base}/graphql/v1`, {
@@ -113,14 +120,19 @@ async function assertIdentityRows() {
         'content-type': 'application/json',
       },
       body: JSON.stringify({
-        query: 'query { tenant_probeCollection(first: 5) { edges { node { project_id marker } } } }',
+        query:
+          'query { tenant_probeCollection(first: 5) { edges { node { project_id marker } } } }',
       }),
     })
     const graphText = JSON.stringify(body)
-    assert(response.ok && graphText.includes(tenant.marker),
-      `${tenant.id} GraphQL query failed or returned the wrong project marker`)
-    assert(!graphText.includes(tenant.id === A.id ? B.marker : A.marker),
-      `${tenant.id} GraphQL response exposed another project marker`)
+    assert(
+      response.ok && graphText.includes(tenant.marker),
+      `${tenant.id} GraphQL query failed or returned the wrong project marker`
+    )
+    assert(
+      !graphText.includes(tenant.id === A.id ? B.marker : A.marker),
+      `${tenant.id} GraphQL response exposed another project marker`
+    )
   }
   pass('GraphQL is enabled and returns the isolated A/B schema through the gateway')
 }
@@ -131,7 +143,11 @@ function mintToken(tenant, sub, role = 'editor') {
   const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
   const now = Math.floor(Date.now() / 1000)
   const body = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({
-    sub, role, aud: 'authenticated', iat: now, exp: now + 300,
+    sub,
+    role,
+    aud: 'authenticated',
+    iat: now,
+    exp: now + 300,
   })}`
   return `${body}.${createHmac('sha256', tenant.jwtSecret).update(body).digest('base64url')}`
 }
@@ -152,61 +168,125 @@ function memberFor(tenant, id, role = 'editor') {
 // Runs SQL as the Project admin through the internal network (not through the gateway).
 function adminSql(tenant, sql) {
   const suffix = tenant.label.toLowerCase()
-  return execFileSync('docker', ['compose', '--project-name', 'supabase-multitenant-dev', '--env-file', '.env.dev',
-    '--file', 'compose.yaml', '--file', 'compose.full.yaml', 'exec', '-T', `postgres-${suffix}`,
-    'psql', '-U', 'postgres', '-d', env[`TENANT_${tenant.label}_DB_NAME`] ?? 'postgres', '-X', '-At',
-    '--set=ON_ERROR_STOP=1'], { cwd: projectDir, encoding: 'utf8', input: sql })
+  return execFileSync(
+    'docker',
+    [
+      'compose',
+      '--project-name',
+      'supabase-multitenant-dev',
+      '--env-file',
+      '.env.dev',
+      '--file',
+      'compose.yaml',
+      '--file',
+      'compose.full.yaml',
+      'exec',
+      '-T',
+      `postgres-${suffix}`,
+      'psql',
+      '-U',
+      'postgres',
+      '-d',
+      env[`TENANT_${tenant.label}_DB_NAME`] ?? 'postgres',
+      '-X',
+      '-At',
+      '--set=ON_ERROR_STOP=1',
+    ],
+    { cwd: projectDir, encoding: 'utf8', input: sql }
+  )
 }
 
 function graphql(tenant, token, query) {
   return responseJson(`${tenant.base}/graphql/v1`, {
     method: 'POST',
-    headers: { apikey: tenant.anonKey, authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    headers: {
+      apikey: tenant.anonKey,
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+    },
     body: JSON.stringify({ query }),
   })
 }
 
 // Reaches a Project GoTrue on the internal network only (not through the gateway).
 function internalAuth(tenant, path, headers = []) {
-  const args = ['compose', '--project-name', 'supabase-multitenant-dev', '--env-file', '.env.dev',
-    '--file', 'compose.yaml', '--file', 'compose.full.yaml',
-    'exec', '-T', tenant.authService, 'wget', '-qO-', ...headers.flatMap((h) => ['--header', h]),
-    `http://127.0.0.1:9999${path}`]
+  const args = [
+    'compose',
+    '--project-name',
+    'supabase-multitenant-dev',
+    '--env-file',
+    '.env.dev',
+    '--file',
+    'compose.yaml',
+    '--file',
+    'compose.full.yaml',
+    'exec',
+    '-T',
+    tenant.authService,
+    'wget',
+    '-qO-',
+    ...headers.flatMap((h) => ['--header', h]),
+    `http://127.0.0.1:9999${path}`,
+  ]
   return JSON.parse(execFileSync('docker', args, { cwd: projectDir, encoding: 'utf8' }))
 }
 
 async function verifyProjectLoginClosed() {
   for (const tenant of [A, B]) {
-    for (const path of ['/auth/v1/signup', '/auth/v1/token?grant_type=password', '/auth/v1/health']) {
-      const response = await fetch(`${tenant.base}${path}`, { method: 'POST', headers: { apikey: tenant.anonKey } })
-      assert(response.status === 404, `${tenant.id} gateway served ${path} (status ${response.status})`)
+    for (const path of [
+      '/auth/v1/signup',
+      '/auth/v1/token?grant_type=password',
+      '/auth/v1/health',
+    ]) {
+      const response = await fetch(`${tenant.base}${path}`, {
+        method: 'POST',
+        headers: { apikey: tenant.anonKey },
+      })
+      assert(
+        response.status === 404,
+        `${tenant.id} gateway served ${path} (status ${response.status})`
+      )
     }
-    assert(internalAuth(tenant, '/settings').disable_signup === true, `${tenant.id} GoTrue signup is not disabled`)
-    const admin = internalAuth(tenant, '/admin/users?per_page=1', [`Authorization: Bearer ${tenant.serviceKey}`])
+    assert(
+      internalAuth(tenant, '/settings').disable_signup === true,
+      `${tenant.id} GoTrue signup is not disabled`
+    )
+    const admin = internalAuth(tenant, '/admin/users?per_page=1', [
+      `Authorization: Bearer ${tenant.serviceKey}`,
+    ])
     assert(Array.isArray(admin.users), `${tenant.id} internal admin API did not answer`)
   }
-  pass('Project signup is disabled, /auth/v1 returns 404 on Project hosts, and internal GoTrue admin still works')
+  pass(
+    'Project signup is disabled, /auth/v1 returns 404 on Project hosts, and internal GoTrue admin still works'
+  )
 }
 
 async function verifyAuthAndRls() {
   const a = memberFor(A, randomUUID())
   const b = memberFor(B, randomUUID())
 
-  for (const [tenant, account] of [[A, a], [B, b]]) {
+  for (const [tenant, account] of [
+    [A, a],
+    [B, b],
+  ]) {
     const { data, error } = await account.client
       .from('tenant_owned_records')
       .insert({ owner_id: account.user.id, project_id: tenant.id, payload: `owner-${tenant.id}` })
       .select('id,project_id,payload')
       .single()
     assert(!error, `${tenant.id} owner-scoped insert failed: ${error?.message}`)
-    assert(data?.project_id === tenant.id && data?.payload === `owner-${tenant.id}`,
-      `${tenant.id} owner-scoped insert returned unexpected data`)
+    assert(
+      data?.project_id === tenant.id && data?.payload === `owner-${tenant.id}`,
+      `${tenant.id} owner-scoped insert returned unexpected data`
+    )
 
     const { data: ownRows, error: selectError } = await account.client
       .from('tenant_owned_records')
       .select('id,owner_id,payload')
-    assert(!selectError && ownRows?.some((row) => row.owner_id === account.user.id),
-      `${tenant.id} user could not read its own row`)
+    assert(
+      !selectError && ownRows?.some((row) => row.owner_id === account.user.id),
+      `${tenant.id} user could not read its own row`
+    )
 
     const { error: forgedOwnerError } = await account.client
       .from('tenant_owned_records')
@@ -234,69 +314,127 @@ async function verifyViewerAndEditor() {
     const editor = memberFor(tenant, id, 'editor')
 
     // viewer reads through REST, GraphQL and a read function
-    const { data: rows, error: readError } = await viewer.client.from('tenant_probe').select('project_id,marker')
-    assert(!readError && rows?.length === 1 && rows[0].marker === tenant.marker,
-      `${tenant.id} viewer could not read through REST: ${readError?.message}`)
-    const gql = await graphql(tenant, viewer.token, 'query { tenant_probeCollection(first: 5) { edges { node { marker } } } }')
-    assert(gql.response.ok && JSON.stringify(gql.body).includes(tenant.marker) && !gql.body?.errors,
-      `${tenant.id} viewer GraphQL read failed: ${JSON.stringify(gql.body)}`)
-    const { data: nearest, error: rpcError } = await viewer.client.rpc('nearest_vector_probe', { query_embedding: '[1,0,0]' })
-    assert(!rpcError && nearest?.[0]?.project_id === tenant.id, `${tenant.id} viewer read RPC failed: ${rpcError?.message}`)
+    const { data: rows, error: readError } = await viewer.client
+      .from('tenant_probe')
+      .select('project_id,marker')
+    assert(
+      !readError && rows?.length === 1 && rows[0].marker === tenant.marker,
+      `${tenant.id} viewer could not read through REST: ${readError?.message}`
+    )
+    const gql = await graphql(
+      tenant,
+      viewer.token,
+      'query { tenant_probeCollection(first: 5) { edges { node { marker } } } }'
+    )
+    assert(
+      gql.response.ok && JSON.stringify(gql.body).includes(tenant.marker) && !gql.body?.errors,
+      `${tenant.id} viewer GraphQL read failed: ${JSON.stringify(gql.body)}`
+    )
+    const { data: nearest, error: rpcError } = await viewer.client.rpc('nearest_vector_probe', {
+      query_embedding: '[1,0,0]',
+    })
+    assert(
+      !rpcError && nearest?.[0]?.project_id === tenant.id,
+      `${tenant.id} viewer read RPC failed: ${rpcError?.message}`
+    )
 
     // viewer writes are refused by a missing GRANT, not by RLS
     const row = { owner_id: id, project_id: tenant.id, payload: 'viewer-write' }
     const { error: viewerInsert } = await viewer.client.from('tenant_owned_records').insert(row)
-    assert(isGrantFailure(viewerInsert), `${tenant.id} viewer insert was not refused by a GRANT: ${viewerInsert?.message}`)
-    const { error: viewerUpdate } = await viewer.client.from('tenant_probe').update({ marker: 'x' }).eq('project_id', tenant.id)
-    assert(isGrantFailure(viewerUpdate), `${tenant.id} viewer update was not refused by a GRANT: ${viewerUpdate?.message}`)
-    const mutation = await graphql(tenant, viewer.token,
-      `mutation { insertIntotenant_owned_recordsCollection(objects: [{owner_id: "${id}", project_id: "${tenant.id}", payload: "gql"}]) { affectedCount } }`)
+    assert(
+      isGrantFailure(viewerInsert),
+      `${tenant.id} viewer insert was not refused by a GRANT: ${viewerInsert?.message}`
+    )
+    const { error: viewerUpdate } = await viewer.client
+      .from('tenant_probe')
+      .update({ marker: 'x' })
+      .eq('project_id', tenant.id)
+    assert(
+      isGrantFailure(viewerUpdate),
+      `${tenant.id} viewer update was not refused by a GRANT: ${viewerUpdate?.message}`
+    )
+    const mutation = await graphql(
+      tenant,
+      viewer.token,
+      `mutation { insertIntotenant_owned_recordsCollection(objects: [{owner_id: "${id}", project_id: "${tenant.id}", payload: "gql"}]) { affectedCount } }`
+    )
     assert(mutation.body?.errors?.length, `${tenant.id} viewer GraphQL mutation was accepted`)
     // Positive control: the same mutation works for an editor, so the viewer error is the role, not a typo.
-    const editorMutation = await graphql(tenant, mintToken(tenant, id, 'editor'),
-      `mutation { insertIntotenant_owned_recordsCollection(objects: [{owner_id: "${id}", project_id: "${tenant.id}", payload: "gql"}]) { affectedCount } }`)
-    assert(!editorMutation.body?.errors && editorMutation.body?.data?.insertIntotenant_owned_recordsCollection?.affectedCount === 1,
-      `${tenant.id} editor GraphQL mutation failed: ${JSON.stringify(editorMutation.body)}`)
+    const editorMutation = await graphql(
+      tenant,
+      mintToken(tenant, id, 'editor'),
+      `mutation { insertIntotenant_owned_recordsCollection(objects: [{owner_id: "${id}", project_id: "${tenant.id}", payload: "gql"}]) { affectedCount } }`
+    )
+    assert(
+      !editorMutation.body?.errors &&
+        editorMutation.body?.data?.insertIntotenant_owned_recordsCollection?.affectedCount === 1,
+      `${tenant.id} editor GraphQL mutation failed: ${JSON.stringify(editorMutation.body)}`
+    )
 
     // editor writes; with the same GRANTs, a forged owner is refused by RLS
     const { error: editorInsert } = await editor.client.from('tenant_owned_records').insert(row)
     assert(!editorInsert, `${tenant.id} editor insert failed: ${editorInsert?.message}`)
-    const { error: forged } = await editor.client.from('tenant_owned_records').insert({ ...row, owner_id: randomUUID() })
-    assert(isRlsFailure(forged), `${tenant.id} editor forged owner was not refused by RLS: ${forged?.message}`)
+    const { error: forged } = await editor.client
+      .from('tenant_owned_records')
+      .insert({ ...row, owner_id: randomUUID() })
+    assert(
+      isRlsFailure(forged),
+      `${tenant.id} editor forged owner was not refused by RLS: ${forged?.message}`
+    )
 
     // roles are separate and do not inherit write grants from authenticated
-    const membership = adminSql(tenant,
+    const membership = adminSql(
+      tenant,
       `SELECT rolname || ':' || rolinherit FROM pg_roles WHERE rolname IN ('viewer','editor') ORDER BY 1;
        SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member WHERE r.rolname IN ('viewer','editor') AND m.roleid = 'authenticated'::regrole;
-       SELECT has_table_privilege('viewer','public.tenant_owned_records','INSERT');`)
-    assert(membership.trim() === 'editor:false\nviewer:false\n0\nf', `${tenant.id} viewer/editor role setup is wrong: ${membership}`)
+       SELECT has_table_privilege('viewer','public.tenant_owned_records','INSERT');`
+    )
+    assert(
+      membership.trim() === 'editor:false\nviewer:false\n0\nf',
+      `${tenant.id} viewer/editor role setup is wrong: ${membership}`
+    )
 
     // running the setup script again changes nothing
-    const aclSnapshot = () => adminSql(tenant, `SELECT md5(string_agg(x, '|' ORDER BY x)) FROM (
+    const aclSnapshot = () =>
+      adminSql(
+        tenant,
+        `SELECT md5(string_agg(x, '|' ORDER BY x)) FROM (
       SELECT 'c:' || oid::regclass || coalesce(relacl::text, '') AS x FROM pg_class WHERE relnamespace IN ('public'::regnamespace, 'graphql_public'::regnamespace, 'graphql'::regnamespace) AND relkind IN ('r','S','v')
       UNION ALL SELECT 'p:' || oid::regprocedure || coalesce(proacl::text, '') FROM pg_proc WHERE pronamespace IN ('public'::regnamespace, 'graphql_public'::regnamespace, 'graphql'::regnamespace)
       UNION ALL SELECT 'n:' || nspname || coalesce(nspacl::text, '') FROM pg_namespace
       UNION ALL SELECT 'd:' || defaclrole::regrole || defaclnamespace::text || defaclobjtype::text || defaclacl::text FROM pg_default_acl
-      UNION ALL SELECT 'm:' || roleid::regrole || member::regrole FROM pg_auth_members) t`)
+      UNION ALL SELECT 'm:' || roleid::regrole || member::regrole FROM pg_auth_members) t`
+      )
     const before = aclSnapshot()
     adminSql(tenant, rolesSql)
-    assert(aclSnapshot() === before, `${tenant.id} running the viewer/editor setup twice changed the database`)
+    assert(
+      aclSnapshot() === before,
+      `${tenant.id} running the viewer/editor setup twice changed the database`
+    )
 
     // a viewer that already holds a write grant loses it when the setup runs again
     adminSql(tenant, 'GRANT INSERT ON public.tenant_probe TO viewer;')
     adminSql(tenant, rolesSql)
-    assert(adminSql(tenant, "SELECT has_table_privilege('viewer','public.tenant_probe','INSERT')").trim() === 'f',
-      `${tenant.id} setup did not revoke a stale viewer write grant`)
+    assert(
+      adminSql(
+        tenant,
+        "SELECT has_table_privilege('viewer','public.tenant_probe','INSERT')"
+      ).trim() === 'f',
+      `${tenant.id} setup did not revoke a stale viewer write grant`
+    )
 
     // objects created after setup follow the same rules
-    adminSql(tenant, `
+    adminSql(
+      tenant,
+      `
       DROP TABLE IF EXISTS public.late_table; DROP FUNCTION IF EXISTS public.late_write(); DROP FUNCTION IF EXISTS public.late_read();
       CREATE TABLE public.late_table (id int PRIMARY KEY, owner_id uuid);
       ALTER TABLE public.late_table ENABLE ROW LEVEL SECURITY;
       CREATE POLICY late_all ON public.late_table FOR ALL TO viewer, editor USING (true) WITH CHECK (true);
       INSERT INTO public.late_table VALUES (1, NULL);
       CREATE FUNCTION public.late_write() RETURNS void LANGUAGE sql AS $$ INSERT INTO public.late_table VALUES (2, NULL) $$;
-      NOTIFY pgrst, 'reload schema';`)
+      NOTIFY pgrst, 'reload schema';`
+    )
     try {
       // PostgREST reloads its schema cache asynchronously after NOTIFY; poll until it sees the table.
       for (let attempt = 0; ; attempt++) {
@@ -305,20 +443,38 @@ async function verifyViewerAndEditor() {
         assert(attempt < 40, `${tenant.id} PostgREST did not pick up the new table in time`)
         await new Promise((resolvePromise) => setTimeout(resolvePromise, 250))
       }
-      const { data: lateRows, error: lateReadError } = await viewer.client.from('late_table').select('id')
-      assert(!lateReadError && lateRows?.length === 1, `${tenant.id} viewer cannot read a table created after setup: ${lateReadError?.message}`)
+      const { data: lateRows, error: lateReadError } = await viewer.client
+        .from('late_table')
+        .select('id')
+      assert(
+        !lateReadError && lateRows?.length === 1,
+        `${tenant.id} viewer cannot read a table created after setup: ${lateReadError?.message}`
+      )
       const { error: lateInsert } = await viewer.client.from('late_table').insert({ id: 3 })
-      assert(isGrantFailure(lateInsert), `${tenant.id} viewer could write to a table created after setup: ${lateInsert?.message}`)
+      assert(
+        isGrantFailure(lateInsert),
+        `${tenant.id} viewer could write to a table created after setup: ${lateInsert?.message}`
+      )
       const { error: lateRpc } = await viewer.client.rpc('late_write')
-      assert(lateRpc?.code === '42501' && /permission denied for function/.test(lateRpc.message),
-        `${tenant.id} viewer could call a writing function created after setup: ${lateRpc?.message}`)
+      assert(
+        lateRpc?.code === '42501' && /permission denied for function/.test(lateRpc.message),
+        `${tenant.id} viewer could call a writing function created after setup: ${lateRpc?.message}`
+      )
       const { error: lateEditorRpc } = await editor.client.rpc('late_write')
-      assert(!lateEditorRpc, `${tenant.id} editor could not call a function created after setup: ${lateEditorRpc?.message}`)
+      assert(
+        !lateEditorRpc,
+        `${tenant.id} editor could not call a function created after setup: ${lateEditorRpc?.message}`
+      )
     } finally {
-      adminSql(tenant, 'DROP TABLE IF EXISTS public.late_table CASCADE; DROP FUNCTION IF EXISTS public.late_write();')
+      adminSql(
+        tenant,
+        'DROP TABLE IF EXISTS public.late_table CASCADE; DROP FUNCTION IF EXISTS public.late_write();'
+      )
     }
   }
-  pass('viewer reads and cannot write (GRANT vs RLS told apart), editor writes, and later tables/functions follow the same rules in A and B')
+  pass(
+    'viewer reads and cannot write (GRANT vs RLS told apart), editor writes, and later tables/functions follow the same rules in A and B'
+  )
 }
 
 // Storage refuses both Roles until it gets grants, so this documents the gap; ticket 12 adds the real viewer/editor split.
@@ -328,12 +484,19 @@ async function verifyViewerStorage() {
     await ensureBucket(adminFor(tenant), bucket, false)
     temporaryBuckets.push({ tenant, name: bucket })
     for (const role of ['viewer', 'editor']) {
-      const { error } = await memberFor(tenant, randomUUID(), role).client.storage.from(bucket).upload(`${role}.txt`, 'write')
+      const { error } = await memberFor(tenant, randomUUID(), role)
+        .client.storage.from(bucket)
+        .upload(`${role}.txt`, 'write')
       if (!error) temporaryObjects.push({ tenant, bucket, path: `${role}.txt` })
-      assert(/permission denied/.test(error?.message ?? ''), `${tenant.id} ${role} Storage upload: ${error?.message ?? 'was accepted'}`)
+      assert(
+        /permission denied/.test(error?.message ?? ''),
+        `${tenant.id} ${role} Storage upload: ${error?.message ?? 'was accepted'}`
+      )
     }
   }
-  pass('Storage refuses viewer and editor tokens (no grants on schema storage yet; editor access is an open scope item)')
+  pass(
+    'Storage refuses viewer and editor tokens (no grants on schema storage yet; editor access is an open scope item)'
+  )
 }
 
 // Central login -> Token Exchange -> per-Project supabase-js clients, all through the gateway.
@@ -382,18 +545,26 @@ async function verifyTokenExchange() {
     assert(response.status === 200, `${tenant.id} exchange failed: ${response.status}`)
     tokens[tenant.id] = body.access_token
     const claims = JSON.parse(Buffer.from(body.access_token.split('.')[1], 'base64url'))
-    assert(body.expires_in === claims.exp - claims.iat && body.expires_in <= 300, `${tenant.id} token lifetime is ${body.expires_in}s`)
+    assert(
+      body.expires_in === claims.exp - claims.iat && body.expires_in <= 300,
+      `${tenant.id} token lifetime is ${body.expires_in}s`
+    )
     assert(claims.sub === memberId, `${tenant.id} token sub is not the central Member ID`)
-    assert(claims.role === (tenant === A ? 'viewer' : 'editor'), `${tenant.id} token carries role ${claims.role}`)
+    assert(
+      claims.role === (tenant === A ? 'viewer' : 'editor'),
+      `${tenant.id} token carries role ${claims.role}`
+    )
   }
 
   // viewer in A: reads, cannot write
   const inA = clientWithToken(A, tokens[A.id])
   const { data: aRows, error: aRead } = await inA.from('tenant_probe').select('marker')
   assert(!aRead && aRows?.[0]?.marker === A.marker, `Member could not read in A: ${aRead?.message}`)
-  const { error: aWrite } = await inA.from('tenant_owned_records')
+  const { error: aWrite } = await inA
+    .from('tenant_owned_records')
     .insert({ owner_id: memberId, project_id: A.id, payload: 'exchange-viewer' })
-  if (!isGrantFailure(aWrite)) adminSql(A, "DELETE FROM public.tenant_owned_records WHERE payload LIKE 'exchange-%'")
+  if (!isGrantFailure(aWrite))
+    adminSql(A, "DELETE FROM public.tenant_owned_records WHERE payload LIKE 'exchange-%'")
   assert(isGrantFailure(aWrite), `Member could write in A: ${aWrite?.message}`)
 
   // editor in B with the same login: reads, writes, owner-scoped by the central Member ID
@@ -401,16 +572,25 @@ async function verifyTokenExchange() {
   const { data: bRows, error: bRead } = await inB.from('tenant_probe').select('marker')
   assert(!bRead && bRows?.[0]?.marker === B.marker, `Member could not read in B: ${bRead?.message}`)
   try {
-    const { error: bWrite } = await inB.from('tenant_owned_records')
+    const { error: bWrite } = await inB
+      .from('tenant_owned_records')
       .insert({ owner_id: memberId, project_id: B.id, payload: 'exchange-editor' })
     assert(!bWrite, `Member could not write in B: ${bWrite?.message}`)
-    const { data: own } = await inB.from('tenant_owned_records').select('owner_id').eq('payload', 'exchange-editor')
-    assert(own?.length === 1 && own[0].owner_id === memberId, 'owner-scoped row did not use the central Member ID')
-    const { error: forged } = await inB.from('tenant_owned_records')
+    const { data: own } = await inB
+      .from('tenant_owned_records')
+      .select('owner_id')
+      .eq('payload', 'exchange-editor')
+    assert(
+      own?.length === 1 && own[0].owner_id === memberId,
+      'owner-scoped row did not use the central Member ID'
+    )
+    const { error: forged } = await inB
+      .from('tenant_owned_records')
       .insert({ owner_id: randomUUID(), project_id: B.id, payload: 'exchange-forged' })
     assert(isRlsFailure(forged), `forged owner was not refused by RLS: ${forged?.message}`)
   } finally {
-    for (const tenant of [A, B]) adminSql(tenant, "DELETE FROM public.tenant_owned_records WHERE payload LIKE 'exchange-%'")
+    for (const tenant of [A, B])
+      adminSql(tenant, "DELETE FROM public.tenant_owned_records WHERE payload LIKE 'exchange-%'")
   }
 
   // a token for A is rejected at B, and an expired token is rejected
@@ -419,7 +599,13 @@ async function verifyTokenExchange() {
   })
   assert(cross.status === 401, `B accepted a token issued for A (status ${cross.status})`)
   const past = Math.floor(Date.now() / 1000) - 60
-  const expired = signHs256(B.jwtSecret, { sub: memberId, role: 'editor', aud: 'authenticated', iat: past - 300, exp: past })
+  const expired = signHs256(B.jwtSecret, {
+    sub: memberId,
+    role: 'editor',
+    aud: 'authenticated',
+    iat: past - 300,
+    exp: past,
+  })
   const old = await fetch(`${B.base}/rest/v1/tenant_probe?select=marker`, {
     headers: { apikey: B.anonKey, authorization: `Bearer ${expired}` },
   })
@@ -427,47 +613,99 @@ async function verifyTokenExchange() {
 
   // refusals: unknown Project, bad or expired session, and a Member with no Membership
   const unknown = await exchange(session.access_token, 'poc-c')
-  assert(unknown.response.status === 400, `unknown Project was not refused (status ${unknown.response.status})`)
+  assert(
+    unknown.response.status === 400,
+    `unknown Project was not refused (status ${unknown.response.status})`
+  )
   const proto = await exchange(session.access_token, '__proto__')
-  assert(proto.response.status === 400, `__proto__ was not refused (status ${proto.response.status})`)
+  assert(
+    proto.response.status === 400,
+    `__proto__ was not refused (status ${proto.response.status})`
+  )
   const bad = await exchange('not-a-token', A.id)
-  assert(bad.response.status === 401, `garbage session token was not refused (status ${bad.response.status})`)
-  const staleSession = signHs256(env.IDENTITY_JWT_SECRET, { sub: memberId, aud: 'authenticated', exp: past })
-  assert((await exchange(staleSession, A.id)).response.status === 401, 'expired session token was accepted')
+  assert(
+    bad.response.status === 401,
+    `garbage session token was not refused (status ${bad.response.status})`
+  )
+  const staleSession = signHs256(env.IDENTITY_JWT_SECRET, {
+    sub: memberId,
+    aud: 'authenticated',
+    exp: past,
+  })
+  assert(
+    (await exchange(staleSession, A.id)).response.status === 401,
+    'expired session token was accepted'
+  )
 
   const stranger = await createStranger()
   const { body: strangerSession } = await login(stranger.email, stranger.password)
   const refused = await exchange(strangerSession.access_token, A.id)
-  assert(refused.response.status === 403, `Member without Membership got status ${refused.response.status}`)
-  pass('one login: viewer in A, editor in B; 403 without Membership; unknown Project, cross-Project and expired tokens refused')
+  assert(
+    refused.response.status === 403,
+    `Member without Membership got status ${refused.response.status}`
+  )
+  pass(
+    'one login: viewer in A, editor in B; 403 without Membership; unknown Project, cross-Project and expired tokens refused'
+  )
 }
 
 const strangers = []
-const identityAdminAuth = () => `Bearer ${signHs256(env.IDENTITY_JWT_SECRET, { role: 'service_role', aud: 'authenticated', exp: Math.floor(Date.now() / 1000) + 300 })}`
+const identityAdminAuth = () =>
+  `Bearer ${signHs256(env.IDENTITY_JWT_SECRET, { role: 'service_role', aud: 'authenticated', exp: Math.floor(Date.now() / 1000) + 300 })}`
 async function createStranger() {
   const email = `stranger-${randomUUID()}@example.test`
   const password = randomBytes(12).toString('hex')
-  const { response, body } = await responseJson(`http://127.0.0.1:${env.IDENTITY_ADMIN_PORT ?? '18030'}/admin/users`, {
-    method: 'POST',
-    headers: { authorization: identityAdminAuth(), 'content-type': 'application/json' },
-    body: JSON.stringify({ email, password, email_confirm: true }),
-  })
+  const { response, body } = await responseJson(
+    `http://127.0.0.1:${env.IDENTITY_ADMIN_PORT ?? '18030'}/admin/users`,
+    {
+      method: 'POST',
+      headers: { authorization: identityAdminAuth(), 'content-type': 'application/json' },
+      body: JSON.stringify({ email, password, email_confirm: true }),
+    }
+  )
   assert(response.ok, `could not create a Member without Membership (status ${response.status})`)
   strangers.push(body.id)
   return { email, password }
 }
 
 function composeExec(service, args, input) {
-  return execFileSync('docker', ['compose', '--project-name', 'supabase-multitenant-dev', '--env-file', '.env.dev',
-    '--file', 'compose.yaml', '--file', 'compose.full.yaml', 'exec', '-T', service, ...args],
-  { cwd: projectDir, encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] })
+  return execFileSync(
+    'docker',
+    [
+      'compose',
+      '--project-name',
+      'supabase-multitenant-dev',
+      '--env-file',
+      '.env.dev',
+      '--file',
+      'compose.yaml',
+      '--file',
+      'compose.full.yaml',
+      'exec',
+      '-T',
+      service,
+      ...args,
+    ],
+    { cwd: projectDir, encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'] }
+  )
 }
-const controlSql = (sql) => composeExec('control-db', ['psql', '-U', 'postgres', '-X', '-At', '--set=ON_ERROR_STOP=1'], sql)
+const controlSql = (sql) =>
+  composeExec('control-db', ['psql', '-U', 'postgres', '-X', '-At', '--set=ON_ERROR_STOP=1'], sql)
 // Connects as the Token Exchange's own database role, with the password from the container's env.
 function asExchangeRole(sql) {
   try {
-    return { ok: true, out: composeExec('control-db', ['sh', '-c',
-      'PGPASSWORD="$TOKEN_EXCHANGE_DB_PASSWORD" psql -h control-db -U token_exchange -d postgres -X -At --set=ON_ERROR_STOP=1'], sql) }
+    return {
+      ok: true,
+      out: composeExec(
+        'control-db',
+        [
+          'sh',
+          '-c',
+          'PGPASSWORD="$TOKEN_EXCHANGE_DB_PASSWORD" psql -h control-db -U token_exchange -d postgres -X -At --set=ON_ERROR_STOP=1',
+        ],
+        sql
+      ),
+    }
   } catch (error) {
     return { ok: false, out: String(error.stderr ?? error.message) }
   }
@@ -482,8 +720,13 @@ async function adminCall(method, path, payload) {
 }
 
 const restoreRoleConstraint = ({ warn = false } = {}) => {
-  const stray = Number(controlSql("SELECT count(*) FROM identity.memberships WHERE role NOT IN ('viewer','editor')").trim())
-  if (warn && stray) console.warn(`WARN: removing ${stray} Membership row(s) with an unexpected Role`)
+  const stray = Number(
+    controlSql(
+      "SELECT count(*) FROM identity.memberships WHERE role NOT IN ('viewer','editor')"
+    ).trim()
+  )
+  if (warn && stray)
+    console.warn(`WARN: removing ${stray} Membership row(s) with an unexpected Role`)
   controlSql(`BEGIN;
         ALTER TABLE identity.memberships DROP CONSTRAINT IF EXISTS memberships_role_check;
         DELETE FROM identity.memberships WHERE role NOT IN ('viewer','editor');
@@ -502,40 +745,77 @@ async function verifyExchangeHardening() {
   try {
     controlSql(`INSERT INTO identity.memberships VALUES ('${memberId}', 'poc-a', 'viewer')`)
     const first = await exchange(session.access_token, A.id)
-    assert(first.response.status === 200 && claimsOf(first.body.access_token).role === 'viewer', 'new Membership was not applied at exchange')
-    controlSql(`UPDATE identity.memberships SET role = 'editor' WHERE member_id = '${memberId}' AND project = 'poc-a'`)
+    assert(
+      first.response.status === 200 && claimsOf(first.body.access_token).role === 'viewer',
+      'new Membership was not applied at exchange'
+    )
+    controlSql(
+      `UPDATE identity.memberships SET role = 'editor' WHERE member_id = '${memberId}' AND project = 'poc-a'`
+    )
     const changed = await exchange(session.access_token, A.id)
-    assert(changed.response.status === 200 && claimsOf(changed.body.access_token).role === 'editor', 'changed Role was not applied at the next exchange')
-    controlSql(`DELETE FROM identity.memberships WHERE member_id = '${memberId}' AND project = 'poc-a'`)
+    assert(
+      changed.response.status === 200 && claimsOf(changed.body.access_token).role === 'editor',
+      'changed Role was not applied at the next exchange'
+    )
+    controlSql(
+      `DELETE FROM identity.memberships WHERE member_id = '${memberId}' AND project = 'poc-a'`
+    )
     const revoked = await exchange(session.access_token, A.id)
-    assert(revoked.response.status === 403, `revoked Membership still exchanged (status ${revoked.response.status})`)
+    assert(
+      revoked.response.status === 403,
+      `revoked Membership still exchanged (status ${revoked.response.status})`
+    )
 
     // Even with bad data in the table, the exchange only emits viewer or editor.
     try {
       controlSql(`ALTER TABLE identity.memberships DROP CONSTRAINT memberships_role_check;
         INSERT INTO identity.memberships VALUES ('${memberId}', 'poc-a', 'service_role')`)
       const bad = await exchange(session.access_token, A.id)
-      assert(bad.response.status === 403 && !bad.body?.access_token, `exchange issued a token for role service_role (status ${bad.response.status})`)
+      assert(
+        bad.response.status === 403 && !bad.body?.access_token,
+        `exchange issued a token for role service_role (status ${bad.response.status})`
+      )
     } finally {
       restoreRoleConstraint()
     }
 
     // A banned, then deleted, Member is refused although the session token is still valid.
     controlSql(`INSERT INTO identity.memberships VALUES ('${memberId}', 'poc-a', 'viewer')`)
-    assert((await exchange(session.access_token, A.id)).response.status === 200, 'Member could not exchange before the ban')
-    assert((await adminCall('PUT', `/admin/users/${memberId}`, { ban_duration: '1h' })).response.ok, 'could not ban the Member')
+    assert(
+      (await exchange(session.access_token, A.id)).response.status === 200,
+      'Member could not exchange before the ban'
+    )
+    assert(
+      (await adminCall('PUT', `/admin/users/${memberId}`, { ban_duration: '1h' })).response.ok,
+      'could not ban the Member'
+    )
     const banned = await exchange(session.access_token, A.id)
-    assert(banned.response.status === 403, `banned Member was not refused (status ${banned.response.status})`)
-    assert((await adminCall('DELETE', `/admin/users/${memberId}`)).response.ok, 'could not delete the Member')
+    assert(
+      banned.response.status === 403,
+      `banned Member was not refused (status ${banned.response.status})`
+    )
+    assert(
+      (await adminCall('DELETE', `/admin/users/${memberId}`)).response.ok,
+      'could not delete the Member'
+    )
     const deleted = await exchange(session.access_token, A.id)
-    assert(deleted.response.status === 401, `deleted Member was not refused (status ${deleted.response.status})`)
+    assert(
+      deleted.response.status === 401,
+      `deleted Member was not refused (status ${deleted.response.status})`
+    )
   } finally {
     controlSql(`DELETE FROM identity.memberships WHERE member_id = '${memberId}'`)
   }
 
   // The exchange's database role can read Memberships and nothing more.
-  assert(asExchangeRole('SELECT count(*) FROM identity.memberships').ok, 'token_exchange cannot read Memberships')
-  assert(asExchangeRole('SELECT id, banned_until, deleted_at FROM auth.users LIMIT 1').ok, 'token_exchange cannot read Member status')
+  assert(
+    asExchangeRole('SELECT count(*) FROM identity.memberships').ok,
+    'token_exchange cannot read Memberships'
+  )
+  assert(
+    asExchangeRole('SELECT id, banned_until, deleted_at FROM auth.users LIMIT 1').ok,
+    'token_exchange cannot read Member status'
+  )
   for (const [label, sql] of [
     ['insert', "INSERT INTO identity.memberships VALUES (gen_random_uuid(), 'poc-a', 'editor')"],
     ['update', "UPDATE identity.memberships SET role = 'editor'"],
@@ -546,19 +826,38 @@ async function verifyExchangeHardening() {
     ['create objects', 'CREATE TABLE public.exchange_probe (id int)'],
   ]) {
     const result = asExchangeRole(sql)
-    assert(!result.ok && /permission denied|does not exist/.test(result.out), `token_exchange could ${label}: ${result.out}`)
+    assert(
+      !result.ok && /permission denied|does not exist/.test(result.out),
+      `token_exchange could ${label}: ${result.out}`
+    )
   }
-  const flags = asExchangeRole("SELECT rolsuper OR rolcreaterole OR rolcreatedb FROM pg_roles WHERE rolname = 'token_exchange'")
+  const flags = asExchangeRole(
+    "SELECT rolsuper OR rolcreaterole OR rolcreatedb FROM pg_roles WHERE rolname = 'token_exchange'"
+  )
   assert(flags.out.trim() === 'f', 'token_exchange has elevated role attributes')
 
   // The process holds the two Project secrets, the central verification secret, and nothing else secret.
   const exchangeEnv = composeExec('token-exchange', ['env'])
-  const secretNames = exchangeEnv.split('\n').map((line) => line.split('=')[0]).filter((name) => /SECRET|KEY|PASSWORD/.test(name)).sort()
-  assert(secretNames.join() === 'IDENTITY_JWT_SECRET,TENANT_A_JWT_SECRET,TENANT_B_JWT_SECRET', `token-exchange holds unexpected secrets: ${secretNames}`)
-  for (const name of ['CONTROL_DB_PASSWORD', 'TENANT_A_ADMIN_PASSWORD', 'TENANT_A_SERVICE_ROLE_KEY', 'STORAGE_ADMIN_API_KEY']) {
+  const secretNames = exchangeEnv
+    .split('\n')
+    .map((line) => line.split('=')[0])
+    .filter((name) => /SECRET|KEY|PASSWORD/.test(name))
+    .sort()
+  assert(
+    secretNames.join() === 'IDENTITY_JWT_SECRET,TENANT_A_JWT_SECRET,TENANT_B_JWT_SECRET',
+    `token-exchange holds unexpected secrets: ${secretNames}`
+  )
+  for (const name of [
+    'CONTROL_DB_PASSWORD',
+    'TENANT_A_ADMIN_PASSWORD',
+    'TENANT_A_SERVICE_ROLE_KEY',
+    'STORAGE_ADMIN_API_KEY',
+  ]) {
     assert(!exchangeEnv.includes(env[name]), `token-exchange can see ${name}`)
   }
-  pass('Token Exchange: Membership changes apply at once, only viewer/editor issued, banned/deleted Members refused, read-only DB role, minimal secrets')
+  pass(
+    'Token Exchange: Membership changes apply at once, only viewer/editor issued, banned/deleted Members refused, read-only DB role, minimal secrets'
+  )
 }
 
 function waitUntil(predicate, label, timeoutMs = 8000) {
@@ -578,14 +877,21 @@ function waitUntil(predicate, label, timeoutMs = 8000) {
 
 function subscribe(channel, label) {
   return new Promise((resolvePromise, rejectPromise) => {
-    const timeout = setTimeout(() => rejectPromise(new Error(`Realtime subscribe timed out: ${label}`)), 15000)
+    const timeout = setTimeout(
+      () => rejectPromise(new Error(`Realtime subscribe timed out: ${label}`)),
+      15000
+    )
     channel.subscribe((status, error) => {
       if (status === 'SUBSCRIBED') {
         clearTimeout(timeout)
         resolvePromise()
       } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
         clearTimeout(timeout)
-        rejectPromise(new Error(`Realtime subscribe failed for ${label}: ${status}${error?.message ? ` (${error.message})` : ''}`))
+        rejectPromise(
+          new Error(
+            `Realtime subscribe failed for ${label}: ${status}${error?.message ? ` (${error.message})` : ''}`
+          )
+        )
       }
     })
   })
@@ -610,12 +916,20 @@ async function verifyRealtime() {
         postgres_changes_options: { wait: true, timeout: 12000 },
       },
     })
-    channel.on('broadcast', { event: 'isolation-probe' }, ({ payload }) => received[label].push(payload))
+    channel.on('broadcast', { event: 'isolation-probe' }, ({ payload }) =>
+      received[label].push(payload)
+    )
     channel.on('presence', { event: 'sync' }, () => {})
     channel.on('system', {}, (payload) => received[label].push({ kind: 'system', payload }))
-    channel.on('postgres_changes', {
-      event: 'INSERT', schema: 'public', table: 'tenant_owned_records',
-    }, (payload) => received[label].push({ kind: 'postgres_changes', payload }))
+    channel.on(
+      'postgres_changes',
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'tenant_owned_records',
+      },
+      (payload) => received[label].push({ kind: 'postgres_changes', payload })
+    )
     channels.push(channel)
     return channel
   }
@@ -623,19 +937,37 @@ async function verifyRealtime() {
   const aOne = channelsFor(a.client, 'a', `user-a-${a.user.id}`)
   const aTwo = channelsFor(aSecond, 'a', `user-a-second-${a.user.id}`)
   const bOne = channelsFor(bClient, 'b', `user-b-${b.user.id}`)
-  await Promise.all([subscribe(aOne, 'A sender'), subscribe(aTwo, 'A receiver'), subscribe(bOne, 'B receiver')])
+  await Promise.all([
+    subscribe(aOne, 'A sender'),
+    subscribe(aTwo, 'A receiver'),
+    subscribe(bOne, 'B receiver'),
+  ])
 
   const sent = await aOne.send({
-    type: 'broadcast', event: 'isolation-probe', payload: { marker: 'A_BROADCAST_ONLY' },
+    type: 'broadcast',
+    event: 'isolation-probe',
+    payload: { marker: 'A_BROADCAST_ONLY' },
   })
   assert(sent === 'ok', 'Realtime did not acknowledge the A broadcast')
-  await waitUntil(() => received.a.some((item) => item.marker === 'A_BROADCAST_ONLY'), 'A broadcast delivery')
+  await waitUntil(
+    () => received.a.some((item) => item.marker === 'A_BROADCAST_ONLY'),
+    'A broadcast delivery'
+  )
   await new Promise((resolvePromise) => setTimeout(resolvePromise, 700))
-  assert(!received.b.some((item) => item.marker === 'A_BROADCAST_ONLY'), 'Project B received project A broadcast')
+  assert(
+    !received.b.some((item) => item.marker === 'A_BROADCAST_ONLY'),
+    'Project B received project A broadcast'
+  )
 
   await aOne.track({ marker: 'A_PRESENCE_ONLY' })
-  await waitUntil(() => JSON.stringify(aTwo.presenceState()).includes('A_PRESENCE_ONLY'), 'A presence sync')
-  assert(!JSON.stringify(bOne.presenceState()).includes('A_PRESENCE_ONLY'), 'Project B saw project A presence')
+  await waitUntil(
+    () => JSON.stringify(aTwo.presenceState()).includes('A_PRESENCE_ONLY'),
+    'A presence sync'
+  )
+  assert(
+    !JSON.stringify(bOne.presenceState()).includes('A_PRESENCE_ONLY'),
+    'Project B saw project A presence'
+  )
 
   const { client: accountClient, user } = a
   const cdcProbe = `realtime-change-probe-${runId}`
@@ -644,12 +976,19 @@ async function verifyRealtime() {
     .insert({ owner_id: user.id, project_id: A.id, payload: cdcProbe })
   assert(!insertError, `Realtime CDC fixture insert failed: ${insertError?.message}`)
   await waitUntil(
-    () => received.a.some((item) => item.kind === 'postgres_changes' && item.payload?.new?.payload === cdcProbe),
-    'A postgres_changes delivery',
+    () =>
+      received.a.some(
+        (item) => item.kind === 'postgres_changes' && item.payload?.new?.payload === cdcProbe
+      ),
+    'A postgres_changes delivery'
   )
   await new Promise((resolvePromise) => setTimeout(resolvePromise, 700))
-  assert(!received.b.some((item) => item.kind === 'postgres_changes' && item.payload?.new?.payload === cdcProbe),
-    'Project B received project A database change')
+  assert(
+    !received.b.some(
+      (item) => item.kind === 'postgres_changes' && item.payload?.new?.payload === cdcProbe
+    ),
+    'Project B received project A database change'
+  )
   pass('Realtime WebSocket Broadcast, Presence, and Postgres Changes stay within their project')
 }
 
@@ -683,9 +1022,12 @@ async function verifyStorageAndFunctions() {
   const persistentBucket = 'tenant-persistence'
   const imageBytes = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/wioAAAAASUVORK5CYII=',
-    'base64',
+    'base64'
   )
-  const markers = new Map([[A.id, 'PERSIST_A'], [B.id, 'PERSIST_B']])
+  const markers = new Map([
+    [A.id, 'PERSIST_A'],
+    [B.id, 'PERSIST_B'],
+  ])
 
   for (const tenant of [A, B]) {
     const admin = adminFor(tenant)
@@ -698,22 +1040,34 @@ async function verifyStorageAndFunctions() {
     await upload(admin, tenant, privateBucket, 'shared-name.txt', sameNameContent)
     temporaryObjects.push({ tenant, bucket: privateBucket, path: 'shared-name.txt' })
     const downloaded = await readObject(admin, tenant, privateBucket, 'shared-name.txt')
-    assert(downloaded.equals(sameNameContent), `${tenant.id} Storage returned the wrong object bytes`)
+    assert(
+      downloaded.equals(sameNameContent),
+      `${tenant.id} Storage returned the wrong object bytes`
+    )
 
     await upload(admin, tenant, publicBucket, 'pixel.png', imageBytes, { contentType: 'image/png' })
     temporaryObjects.push({ tenant, bucket: publicBucket, path: 'pixel.png' })
 
-    await upload(admin, tenant, persistentBucket, 'restart-marker.txt', Buffer.from(markers.get(tenant.id)), {
-      upsert: true,
-    })
+    await upload(
+      admin,
+      tenant,
+      persistentBucket,
+      'restart-marker.txt',
+      Buffer.from(markers.get(tenant.id)),
+      {
+        upsert: true,
+      }
+    )
 
     const response = await fetch(
       `${tenant.base}/storage/v1/render/image/public/${publicBucket}/pixel.png?width=1&height=1`,
-      { headers: { apikey: tenant.anonKey } },
+      { headers: { apikey: tenant.anonKey } }
     )
     assert(response.ok, `${tenant.id} image transformation failed with HTTP ${response.status}`)
-    assert((response.headers.get('content-type') ?? '').startsWith('image/'),
-      `${tenant.id} image transformation returned no image content type`)
+    assert(
+      (response.headers.get('content-type') ?? '').startsWith('image/'),
+      `${tenant.id} image transformation returned no image content type`
+    )
     const transformed = Buffer.from(await response.arrayBuffer())
     assert(transformed.length > 8, `${tenant.id} image transformation returned an empty image`)
 
@@ -721,30 +1075,45 @@ async function verifyStorageAndFunctions() {
       headers: { apikey: tenant.anonKey, authorization: `Bearer ${tenant.anonKey}` },
     })
     const functionBody = await functionResponse.json()
-    assert(functionResponse.ok && functionBody.project_id === tenant.id && functionBody.marker === tenant.marker,
-      `${tenant.id} Edge Function did not query its assigned database`)
+    assert(
+      functionResponse.ok &&
+        functionBody.project_id === tenant.id &&
+        functionBody.marker === tenant.marker,
+      `${tenant.id} Edge Function did not query its assigned database`
+    )
   }
 
-  const crossProjectObject = await fetch(`${B.base}/storage/v1/object/${privateBucket}/shared-name.txt`, {
-    headers: { apikey: B.anonKey, authorization: `Bearer ${A.serviceKey}` },
-  })
+  const crossProjectObject = await fetch(
+    `${B.base}/storage/v1/object/${privateBucket}/shared-name.txt`,
+    {
+      headers: { apikey: B.anonKey, authorization: `Bearer ${A.serviceKey}` },
+    }
+  )
   assert(!crossProjectObject.ok, 'Project B Storage accepted project A credentials')
 
-  const spoofUpload = await fetch(`${A.base}/storage/v1/object/${privateBucket}/forwarded-host-probe.txt`, {
-    method: 'POST',
-    headers: {
-      apikey: A.serviceKey,
-      authorization: `Bearer ${A.serviceKey}`,
-      'content-type': 'text/plain',
-      'x-forwarded-host': `poc-b.localhost:${env.API_GW_PORT}`,
-    },
-    body: 'project-a-forwarded-host-probe',
-  })
-  assert(spoofUpload.ok, `Gateway did not replace an untrusted forwarded-host header (HTTP ${spoofUpload.status})`)
+  const spoofUpload = await fetch(
+    `${A.base}/storage/v1/object/${privateBucket}/forwarded-host-probe.txt`,
+    {
+      method: 'POST',
+      headers: {
+        apikey: A.serviceKey,
+        authorization: `Bearer ${A.serviceKey}`,
+        'content-type': 'text/plain',
+        'x-forwarded-host': `poc-b.localhost:${env.API_GW_PORT}`,
+      },
+      body: 'project-a-forwarded-host-probe',
+    }
+  )
+  assert(
+    spoofUpload.ok,
+    `Gateway did not replace an untrusted forwarded-host header (HTTP ${spoofUpload.status})`
+  )
   temporaryObjects.push({ tenant: A, bucket: privateBucket, path: 'forwarded-host-probe.txt' })
   const spoofedObject = await readObject(adminFor(A), A, privateBucket, 'forwarded-host-probe.txt')
-  assert(spoofedObject.toString() === 'project-a-forwarded-host-probe',
-    'Storage resolved a client-supplied forwarded-host instead of the validated gateway host')
+  assert(
+    spoofedObject.toString() === 'project-a-forwarded-host-probe',
+    'Storage resolved a client-supplied forwarded-host instead of the validated gateway host'
+  )
 
   const crossFunction = await fetch(`${B.base}/functions/v1/tenant-probe`, {
     headers: { apikey: B.anonKey, authorization: `Bearer ${A.anonKey}` },
@@ -754,8 +1123,12 @@ async function verifyStorageAndFunctions() {
   const hiddenRealtimeAdmin = await fetch(`${A.base}/realtime/v1/api/tenants`)
   const hiddenStorageAdmin = await fetch(`${A.base}/tenants/poc-a`)
   const hiddenMeta = await fetch(`${A.base}/pg/`)
-  assert(hiddenRealtimeAdmin.status === 404 && hiddenStorageAdmin.status === 404 && hiddenMeta.status === 404,
-    'A service administration or metadata route is reachable through the public gateway')
+  assert(
+    hiddenRealtimeAdmin.status === 404 &&
+      hiddenStorageAdmin.status === 404 &&
+      hiddenMeta.status === 404,
+    'A service administration or metadata route is reachable through the public gateway'
+  )
 
   for (const tenant of [A, B]) {
     const studioPort = tenant === A ? env.STUDIO_A_PORT : env.STUDIO_B_PORT
@@ -763,7 +1136,9 @@ async function verifyStorageAndFunctions() {
     assert(studio.ok, `${tenant.id} Studio is not responding (HTTP ${studio.status})`)
   }
 
-  pass('Storage/RustFS uploads, project prefixes, transformed images, trusted host routing, Edge Functions, and private Studio/meta routes work')
+  pass(
+    'Storage/RustFS uploads, project prefixes, transformed images, trusted host routing, Edge Functions, and private Studio/meta routes work'
+  )
 }
 
 async function verifyPersistence() {
@@ -772,13 +1147,27 @@ async function verifyPersistence() {
       .from('tenant_probe')
       .select('project_id,marker')
       .single()
-    assert(!error && data?.marker === tenant.marker, `${tenant.id} database marker did not persist after restart`)
+    assert(
+      !error && data?.marker === tenant.marker,
+      `${tenant.id} database marker did not persist after restart`
+    )
 
-    const persisted = await readObject(adminFor(tenant), tenant, 'tenant-persistence', 'restart-marker.txt')
+    const persisted = await readObject(
+      adminFor(tenant),
+      tenant,
+      'tenant-persistence',
+      'restart-marker.txt'
+    )
     const expected = tenant === A ? 'PERSIST_A' : 'PERSIST_B'
-    assert(persisted.toString() === expected, `${tenant.id} Storage object did not persist across database restart`)
+    assert(
+      persisted.toString() === expected,
+      `${tenant.id} Storage object did not persist across database restart`
+    )
 
-    assert(internalAuth(tenant, '/health').name === 'GoTrue', `${tenant.id} Auth did not reconnect after database restart`)
+    assert(
+      internalAuth(tenant, '/health').name === 'GoTrue',
+      `${tenant.id} Auth did not reconnect after database restart`
+    )
   }
   pass('A/B Postgres, Auth, and Storage data remain available after tenant database restarts')
 }
