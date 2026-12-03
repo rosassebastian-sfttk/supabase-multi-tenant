@@ -171,3 +171,10 @@ examples/**/pnpm-lock.yaml
 
 # local-only lockfile for the mcp-server registry block
 apps/ui-library/registry/default/blocks/mcp-server/supabase/functions/mcp-server/deno.lock
+
+# Frida assistant metadata
+.frida/
+
+# Local multitenant tenant catalog snapshots
+.realtime-tenant-catalog.json
+poc/sql-multitenant/.realtime-tenant-catalog.json
