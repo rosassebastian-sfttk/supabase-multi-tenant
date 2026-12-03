@@ -466,7 +466,18 @@ async function adminCall(method, path, payload) {
   })
 }
 
+const restoreRoleConstraint = ({ warn = false } = {}) => {
+  const stray = Number(controlSql("SELECT count(*) FROM identity.memberships WHERE role NOT IN ('viewer','editor')").trim())
+  if (warn && stray) console.warn(`WARN: removing ${stray} Membership row(s) with an unexpected Role`)
+  controlSql(`BEGIN;
+        ALTER TABLE identity.memberships DROP CONSTRAINT IF EXISTS memberships_role_check;
+        DELETE FROM identity.memberships WHERE role NOT IN ('viewer','editor');
+        ALTER TABLE identity.memberships ADD CONSTRAINT memberships_role_check CHECK (role IN ('viewer','editor'));
+        COMMIT;`)
+}
+
 async function verifyExchangeHardening() {
+  restoreRoleConstraint({ warn: true })
   const claimsOf = (token) => JSON.parse(Buffer.from(token.split('.')[1], 'base64url'))
 
   // Membership changes apply on the next exchange, for a session issued before the change.
@@ -491,8 +502,7 @@ async function verifyExchangeHardening() {
       const bad = await exchange(session.access_token, A.id)
       assert(bad.response.status === 403 && !bad.body?.access_token, `exchange issued a token for role service_role (status ${bad.response.status})`)
     } finally {
-      controlSql(`DELETE FROM identity.memberships WHERE role NOT IN ('viewer','editor');
-        ALTER TABLE identity.memberships ADD CONSTRAINT memberships_role_check CHECK (role IN ('viewer','editor'))`)
+      restoreRoleConstraint()
     }
 
     // A banned, then deleted, Member is refused although the session token is still valid.

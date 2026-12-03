@@ -54,7 +54,7 @@ async function exchange(request) {
 
   // Checked on every exchange, so a deleted, banned or revoked Member loses access at the next exchange.
   const { rows } = await db.query(
-    `SELECT u.banned_until > now() AS banned, m.role
+    `SELECT COALESCE(u.banned_until > now(), false) AS banned, m.role
        FROM auth.users u LEFT JOIN identity.memberships m ON m.member_id = u.id AND m.project = $2
       WHERE u.id = $1 AND u.deleted_at IS NULL`,
     [member.sub, project],

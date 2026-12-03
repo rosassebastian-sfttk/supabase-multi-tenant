@@ -75,7 +75,6 @@ case "${1:-help}" in
     compose config --quiet
     compose up -d --wait metadata-db control-db postgres-a postgres-b supavisor realtime rustfs imgproxy
     POC_STACK=full python3 scripts/ensure_bucket.py
-    compose up -d --wait control-db
     apply_identity_sql
     compose up -d --wait auth-identity token-exchange auth-a auth-b rest-a rest-b storage meta-a meta-b functions-a functions-b studio-a studio-b api-gw test-client
     apply_identity_sql # auth.users exists now; grant the Token Exchange its status columns

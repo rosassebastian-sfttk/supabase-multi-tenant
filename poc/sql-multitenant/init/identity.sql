@@ -5,7 +5,7 @@ CREATE SCHEMA IF NOT EXISTS identity;
 CREATE TABLE IF NOT EXISTS identity.memberships (
   member_id uuid NOT NULL,
   project text NOT NULL,
-  role text NOT NULL CHECK (role IN ('viewer', 'editor')),
+  role text NOT NULL CONSTRAINT memberships_role_check CHECK (role IN ('viewer', 'editor')),
   PRIMARY KEY (member_id, project)
 );
 SELECT 'CREATE ROLE token_exchange LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT'
