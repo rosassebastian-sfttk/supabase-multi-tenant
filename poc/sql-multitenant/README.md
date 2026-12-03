@@ -82,12 +82,18 @@ Useful operations:
 
 ```sh
 ./scripts/full-stack.sh control-plane register          # register all known tenants
+./scripts/full-stack.sh control-plane register --repeat # register twice to verify idempotency
 ./scripts/full-stack.sh control-plane register poc-a    # register a single tenant
 ./scripts/full-stack.sh control-plane verify            # verify health of all tenants
-./scripts/full-stack.sh control-plane unregister --cleanup
+./scripts/full-stack.sh control-plane list              # show registration status
+./scripts/full-stack.sh control-plane snapshot          # persist the current tenant catalog
+./scripts/full-stack.sh control-plane restore           # re-register tenants from the catalog
+./scripts/full-stack.sh control-plane unregister --cleanup  # remove tenants and Realtime DB objects
 ```
 
 The control plane reuses the registration logic from `register_tenants.py`, `register_storage_tenants.py`, and `register_realtime_tenants.py`. It is a local step toward the dynamic provisioning service shown in the architecture diagram.
+
+The catalog snapshot is written to `.realtime-tenant-catalog.json` by default (configurable via `CONTROL_PLANE_CATALOG`). `restore` is run automatically at the start of `verify` so tenants survive a Realtime container restart.
 
 `stop` stops this stack. `down` removes only this stack's containers and network and retains named volumes. Neither command targets the original Supabase Compose project or the SQL-only PoC. There is intentionally no volume-deletion command in this script; inspect the Compose project and backups before manually deleting any data.
 

@@ -72,9 +72,8 @@ case "${1:-help}" in
     compose up -d --wait metadata-db control-db postgres-a postgres-b supavisor realtime rustfs imgproxy
     POC_STACK=full python3 scripts/ensure_bucket.py
     compose up -d --wait auth-a auth-b rest-a rest-b storage meta-a meta-b functions-a functions-b studio-a studio-b api-gw test-client
-    POC_STACK=full python3 scripts/register_tenants.py --repeat
-    POC_STACK=full python3 scripts/register_storage_tenants.py --repeat
-    POC_STACK=full python3 scripts/register_realtime_tenants.py --repeat
+    POC_STACK=full python3 scripts/control_plane.py register
+    POC_STACK=full python3 scripts/control_plane.py snapshot
     POC_STACK=full python3 scripts/prepare_test_fixtures.py
     echo "PASS: Project A and B services are running"
     echo "Project A API: http://poc-a.localhost:18000"
@@ -86,15 +85,15 @@ case "${1:-help}" in
     require_env
     check_prerequisites
     compose config --quiet
-    POC_STACK=full python3 scripts/register_tenants.py --repeat
-    POC_STACK=full python3 scripts/register_storage_tenants.py --repeat
-    POC_STACK=full python3 scripts/register_realtime_tenants.py --repeat
+    POC_STACK=full python3 scripts/control_plane.py restore
+    POC_STACK=full python3 scripts/control_plane.py register --repeat
     POC_STACK=full python3 scripts/prepare_test_fixtures.py
     POC_STACK=full python3 scripts/verify.py
     node scripts/verify_services.mjs --phase all
     compose restart --timeout 30 postgres-a postgres-b
     compose up -d --wait postgres-a postgres-b
     node scripts/verify_services.mjs --phase persistence
+    POC_STACK=full python3 scripts/control_plane.py snapshot
     echo "PASS: SQL, Auth, REST/RLS, GraphQL, pgvector, Storage/RustFS, Realtime, Edge Functions, and persistence checks passed"
     ;;
   ps)
@@ -140,7 +139,7 @@ Usage: scripts/full-stack.sh <command>
   stop     Stop this stack while keeping its containers and volumes
   down     Remove this stack's containers and network, retaining all named volumes
   unregister-realtime [--cleanup]  Remove A/B Realtime tenant registrations; --cleanup also drops slots, publication and realtime schema
-  control-plane <cmd> [args]      Orchestrate tenant lifecycle (register|unregister|verify|list)
+  control-plane <cmd> [args]      Orchestrate tenant lifecycle (register|unregister|verify|list|snapshot|restore)
 
 The SQL-only PoC continues to use `docker compose up` and its separate `.env` file.
 HELP
