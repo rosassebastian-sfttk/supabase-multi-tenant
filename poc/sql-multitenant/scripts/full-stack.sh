@@ -25,7 +25,7 @@ require_env() {
 }
 
 apply_identity_sql() {
-  compose exec -T control-db sh -c 'psql -X -U postgres -v ON_ERROR_STOP=1 -v exchange_password="$TOKEN_EXCHANGE_DB_PASSWORD"' <init/identity.sql
+  compose exec -T control-db sh -c 'psql -X -U postgres -v ON_ERROR_STOP=1 -v exchange_password="$TOKEN_EXCHANGE_DB_PASSWORD" -v identity_password="$IDENTITY_DB_PASSWORD"' <init/identity.sql
 }
 
 check_prerequisites() {

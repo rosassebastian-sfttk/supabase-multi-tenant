@@ -55,6 +55,35 @@ def main() -> int:
         "INSERT INTO identity.memberships VALUES (gen_random_uuid(), 'poc-a', 'admin')",
     )
     check(result.returncode != 0 and "check constraint" in result.stderr, "Membership with Role 'admin' is rejected")
+
+    def sql(query: str, *, as_role: bool = False):
+        if as_role:  # GoTrue's own role, password from the container env
+            cmd = ["sh", "-c", 'PGPASSWORD="$IDENTITY_DB_PASSWORD" psql -h control-db -U auth_identity -d postgres -X -At -v VERBOSITY=sqlstate -c "$0"', query]
+        else:
+            cmd = ["psql", "-X", "-U", "postgres", "-At", "-c", query]
+        return compose("exec", "-T", "control-db", *cmd)
+
+    url = compose("exec", "-T", "auth-identity", "printenv", "GOTRUE_DB_DATABASE_URL").stdout
+    owners = sql("SELECT DISTINCT tableowner FROM pg_tables WHERE schemaname='auth'").stdout.split()
+    check(
+        "//auth_identity:" in url and owners == ["auth_identity"],
+        "auth-identity connects as auth_identity, which owns every auth table",
+    )
+
+    result = sql(
+        "SELECT rolsuper OR rolcreaterole OR rolcreatedb FROM pg_roles WHERE rolname='auth_identity'"
+    )
+    check(result.stdout.strip() == "f", "auth_identity is not a superuser and cannot create roles or databases")
+
+    def denied(result) -> bool:  # 42501 = insufficient_privilege, independent of server language
+        return result.returncode != 0 and "42501" in result.stderr
+
+    for table in ("public.tenants", "public.tenants_s3_credentials", "_realtime.tenants", "identity.memberships"):
+        check(denied(sql(f"SELECT count(*) FROM {table}", as_role=True)), f"auth_identity cannot read {table}")
+    check(
+        denied(sql("UPDATE public.tenants SET anon_key = anon_key", as_role=True)),
+        "auth_identity cannot write Storage tenants",
+    )
     return 0
 
 
