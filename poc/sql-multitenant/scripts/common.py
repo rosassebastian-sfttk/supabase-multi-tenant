@@ -60,17 +60,18 @@ def _b64url(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
 
 
-def admin_token(secret: str) -> str:
+def hs256_token(secret: str, claims: dict[str, Any]) -> str:
+    """Sign `claims` as a compact HS256 JWT. Shared by all local admin APIs."""
     header = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
-    claims = _b64url(
-        json.dumps(
-            {"role": "supavisor_admin", "exp": int(time.time()) + 300},
-            separators=(",", ":"),
-        ).encode()
-    )
-    signing_input = f"{header}.{claims}"
+    payload = _b64url(json.dumps(claims, separators=(",", ":")).encode("utf-8"))
+    signing_input = f"{header}.{payload}"
     signature = hmac.new(secret.encode(), signing_input.encode(), hashlib.sha256).digest()
     return f"{signing_input}.{_b64url(signature)}"
+
+
+def admin_token(secret: str) -> str:
+    """Short-lived token for the Supavisor admin API."""
+    return hs256_token(secret, {"role": "supavisor_admin", "exp": int(time.time()) + 300})
 
 
 def admin_request(

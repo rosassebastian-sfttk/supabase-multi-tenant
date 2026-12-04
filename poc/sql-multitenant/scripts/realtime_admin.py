@@ -33,9 +33,6 @@ and unregistering a missing tenant returns False without raising.
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
 import json
 import time
 from typing import Any
@@ -44,7 +41,7 @@ from urllib.request import Request, urlopen
 
 import re
 
-from common import compose, load_env, require_compose_success
+from common import compose, hs256_token, load_env, require_compose_success
 
 
 def sanitize_for_slot(value: str) -> str:
@@ -74,21 +71,12 @@ DEFAULT_MAX_CONCURRENT_USERS = 100
 DEFAULT_MAX_EVENTS_PER_SECOND = 1000
 
 
-def _b64url(value: bytes) -> str:
-    return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
-
-
 def admin_token(secret: str, issuer: str = "supabase-multitenant-dev", ttl_seconds: int = 300) -> str:
-    header = _b64url(b'{"alg":"HS256","typ":"JWT"}')
-    claims = _b64url(
-        json.dumps(
-            {"role": "service_role", "iss": issuer, "exp": int(time.time()) + ttl_seconds},
-            separators=(",", ":"),
-        ).encode("utf-8")
+    """Short-lived service_role token for the Realtime admin API."""
+    return hs256_token(
+        secret,
+        {"role": "service_role", "iss": issuer, "exp": int(time.time()) + ttl_seconds},
     )
-    signing_input = f"{header}.{claims}"
-    signature = hmac.new(secret.encode(), signing_input.encode(), hashlib.sha256).digest()
-    return f"{signing_input}.{_b64url(signature)}"
 
 
 class RealtimeAdminClient:
