@@ -87,6 +87,7 @@ case "${1:-help}" in
     compose config --quiet
     POC_STACK=full python3 scripts/control_plane.py restore
     POC_STACK=full python3 scripts/control_plane.py register --repeat
+    POC_STACK=full python3 scripts/verify_realtime.py
     POC_STACK=full python3 scripts/prepare_test_fixtures.py
     POC_STACK=full python3 scripts/verify.py
     node scripts/verify_services.mjs --phase all
