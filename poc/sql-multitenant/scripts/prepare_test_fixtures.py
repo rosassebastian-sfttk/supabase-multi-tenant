@@ -50,7 +50,7 @@ NOTIFY pgrst, 'reload schema';
 """
 
 
-def apply_sql(service: str, database: str, sql: str) -> None:
+def apply_sql(service: str, database: str, sql: str, user: str = "postgres") -> None:
     command = [
         "docker",
         "compose",
@@ -60,7 +60,7 @@ def apply_sql(service: str, database: str, sql: str) -> None:
         service,
         "psql",
         "-U",
-        "postgres",
+        user,
         "-d",
         database,
         "-X",
@@ -83,6 +83,12 @@ def main() -> int:
             apply_sql(service, database, (PROJECT_DIR / "init" / "roles-viewer-editor.sql").read_text(encoding="utf-8"))
             project_sql = (PROJECT_DIR / "init" / f"full-stack-project-{suffix}.sql").read_text(encoding="utf-8")
             apply_sql(service, database, project_sql)
+            apply_sql(
+                service,
+                database,
+                (PROJECT_DIR / "init" / "storage-viewer-editor.sql").read_text(encoding="utf-8"),
+                user="supabase_admin",
+            )
             apply_sql(service, database, SQL)
             print(f"PASS: project, owner-scoped RLS, and Realtime fixtures installed in {database}")
         return 0

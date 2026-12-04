@@ -508,25 +508,79 @@ async function verifyViewerAndEditor() {
   )
 }
 
-// Storage refuses both Roles until it gets grants, so this documents the gap; ticket 12 adds the real viewer/editor split.
+// viewer reads and cannot write, editor reads and writes, and a token never crosses Projects (ADR 0003).
 async function verifyViewerStorage() {
   const bucket = `poc-viewer-${randomBytes(5).toString('hex')}`
+  const tableGrantRefusal = /permission denied for table objects/i
+  const path = 'seed.txt'
   for (const tenant of [A, B]) {
     await ensureBucket(adminFor(tenant), bucket, false)
     temporaryBuckets.push({ tenant, name: bucket })
-    for (const role of ['viewer', 'editor']) {
-      const { error } = await memberFor(tenant, randomUUID(), role)
-        .client.storage.from(bucket)
-        .upload(`${role}.txt`, 'write')
-      if (!error) temporaryObjects.push({ tenant, bucket, path: `${role}.txt` })
+    await upload(adminFor(tenant), tenant, bucket, path, 'seed', { upsert: true })
+    temporaryObjects.push({ tenant, bucket, path })
+  }
+  for (const [tenant, other] of [
+    [A, B],
+    [B, A],
+  ]) {
+    const admin = adminFor(tenant)
+
+    const viewer = memberFor(tenant, randomUUID(), 'viewer').client.storage.from(bucket)
+    const editor = memberFor(tenant, randomUUID(), 'editor').client.storage.from(bucket)
+
+    // viewer: reads, and every write is refused by the table GRANT, not by RLS or a missing schema USAGE
+    const read = await viewer.download(path)
+    assert(!read.error, `${tenant.id} viewer Storage read failed: ${read.error?.message}`)
+    assert(
+      (await read.data.text()) === 'seed',
+      `${tenant.id} viewer read different content than was stored`
+    )
+    for (const [action, result] of [
+      ['upload', await viewer.upload('viewer.txt', 'write')],
+      ['overwrite', await viewer.upload(path, 'overwritten', { upsert: true })],
+    ]) {
       assert(
-        /permission denied/.test(error?.message ?? ''),
-        `${tenant.id} ${role} Storage upload: ${error?.message ?? 'was accepted'}`
+        tableGrantRefusal.test(result.error?.message ?? ''),
+        `${tenant.id} viewer ${action}: ${result.error?.message ?? 'was accepted'}`
       )
+    }
+    await viewer.remove([path]) // refused or a no-op; either way the object must survive
+    assert(
+      (await readObject(admin, tenant, bucket, path)).toString() === 'seed',
+      `${tenant.id} viewer changed or deleted an object`
+    )
+    const listed = await viewer.list()
+    assert(
+      !listed.error && listed.data.some((o) => o.name === path),
+      `${tenant.id} viewer could not list the bucket: ${listed.error?.message}`
+    )
+
+    // editor: reads and uploads
+    const editorPath = `${tenant.id}-editor.txt`
+    const written = await editor.upload(editorPath, 'by editor')
+    assert(!written.error, `${tenant.id} editor Storage upload failed: ${written.error?.message}`)
+    temporaryObjects.push({ tenant, bucket, path: editorPath })
+    const editorRead = await editor.download(editorPath)
+    assert(
+      !editorRead.error && (await editorRead.data.text()) === 'by editor',
+      `${tenant.id} editor Storage read failed: ${editorRead.error?.message}`
+    )
+
+    const removed = await editor.remove([editorPath])
+    assert(
+      !removed.error && removed.data.length === 1,
+      `${tenant.id} editor Storage delete failed: ${removed.error?.message}`
+    )
+
+    // a token for this Project does not work in the other one
+    for (const role of ['viewer', 'editor']) {
+      const crossed = clientWithToken(other, memberFor(tenant, randomUUID(), role).token).storage
+      const { error } = await crossed.from(bucket).download(path)
+      assert(error, `${role} token for ${tenant.id} read an object in ${other.id}`)
     }
   }
   pass(
-    'Storage refuses viewer and editor tokens (no grants on schema storage yet; editor access is an open scope item)'
+    'Storage: viewer reads and every write is refused by a table GRANT, editor reads and uploads, and a token for A or B does not work in the other'
   )
 }
 
