@@ -1,6 +1,36 @@
 CREATE SCHEMA IF NOT EXISTS auth;
 CREATE SCHEMA IF NOT EXISTS identity;
 
+SELECT 'CREATE ROLE auth_identity LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT'
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'auth_identity') \gexec
+SELECT format('ALTER ROLE auth_identity PASSWORD %L', :'identity_password') \gexec
+
+ALTER SCHEMA auth OWNER TO auth_identity;
+DO $$
+DECLARE o record;
+BEGIN
+  FOR o IN
+    SELECT format('ALTER %s %s OWNER TO auth_identity',
+                  CASE c.relkind WHEN 'S' THEN 'SEQUENCE' WHEN 'v' THEN 'VIEW'
+                                 WHEN 'm' THEN 'MATERIALIZED VIEW' ELSE 'TABLE' END,
+                  c.oid::regclass) AS stmt
+    FROM pg_class c WHERE c.relnamespace = 'auth'::regnamespace AND c.relkind IN ('r','p','v','m','S')
+      AND c.relowner <> 'auth_identity'::regrole
+      AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype IN ('a','i'))
+    UNION ALL
+    SELECT format('ALTER %s %s OWNER TO auth_identity',
+                  CASE p.prokind WHEN 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END,
+                  p.oid::regprocedure)
+    FROM pg_proc p WHERE p.pronamespace = 'auth'::regnamespace AND p.proowner <> 'auth_identity'::regrole
+    UNION ALL
+    SELECT format('ALTER TYPE %s OWNER TO auth_identity', t.oid::regtype)
+    FROM pg_type t WHERE t.typnamespace = 'auth'::regnamespace AND t.typtype IN ('e','d')
+      AND t.typowner <> 'auth_identity'::regrole
+  LOOP
+    EXECUTE o.stmt;
+  END LOOP;
+END $$;
+
 -- No foreign key to auth.users: GoTrue owns that table and its migrations.
 CREATE TABLE IF NOT EXISTS identity.memberships (
   member_id uuid NOT NULL,

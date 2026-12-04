@@ -86,6 +86,7 @@ services:
       POSTGRES_DB: postgres
       PGPORT: "5432"
       TOKEN_EXCHANGE_DB_PASSWORD: ${TOKEN_EXCHANGE_DB_PASSWORD:?Run scripts/full-stack.sh env}
+      IDENTITY_DB_PASSWORD: ${IDENTITY_DB_PASSWORD:?Run scripts/full-stack.sh env}
     volumes:
       - control-data:/var/lib/postgresql/data
       - ./init/full-stack-control.sql:/docker-entrypoint-initdb.d/10-full-stack-control.sql:ro
@@ -305,7 +306,7 @@ services:
       GOTRUE_API_PORT: 9999
       API_EXTERNAL_URL: http://identity.localhost:${API_GW_PORT}/auth/v1
       GOTRUE_DB_DRIVER: postgres
-      GOTRUE_DB_DATABASE_URL: postgres://postgres:${CONTROL_DB_PASSWORD}@control-db:5432/postgres?search_path=auth
+      GOTRUE_DB_DATABASE_URL: postgres://auth_identity:${IDENTITY_DB_PASSWORD:?Run scripts/full-stack.sh env}@control-db:5432/postgres?search_path=auth
       GOTRUE_SITE_URL: http://identity.localhost:${API_GW_PORT}
       GOTRUE_DISABLE_SIGNUP: "true"
       GOTRUE_JWT_ADMIN_ROLES: service_role
