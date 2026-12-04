@@ -11,8 +11,6 @@ set -eu
 psql --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
   --set=ON_ERROR_STOP=1 <<'SQL'
 DO $$
-DECLARE
-  func record;
 BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = 'realtime') THEN
     -- Allow Realtime's replication role to manage its own schema_migrations.
@@ -22,19 +20,12 @@ BEGIN
     GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA realtime TO supabase_realtime_admin;
     ALTER DEFAULT PRIVILEGES IN SCHEMA realtime GRANT ALL ON SEQUENCES TO supabase_realtime_admin;
 
-    -- realtime.list_changes sets log_min_messages, which requires elevated
-    -- privileges. Run Realtime's core functions as the bootstrap superuser so
-    -- the dedicated replication role can execute them.
-    FOR func IN
-      SELECT p.oid::regprocedure AS proc
-      FROM pg_proc p
-      JOIN pg_namespace n ON n.oid = p.pronamespace
-      WHERE n.nspname = 'realtime'
-        AND p.proname IN ('list_changes', 'apply_rls')
-    LOOP
-      EXECUTE format('ALTER FUNCTION %s OWNER TO supabase_admin', func.proc);
-      EXECUTE format('ALTER FUNCTION %s SECURITY DEFINER', func.proc);
-    END LOOP;
+    -- Realtime creates its tables (e.g. schema_migrations) when it connects as
+    -- supabase_admin during tenant registration, which runs after this init.
+    -- Default privileges only cover objects created by the role that set them,
+    -- so they must be set FOR ROLE supabase_admin as well.
+    ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA realtime GRANT ALL ON TABLES TO supabase_realtime_admin;
+    ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA realtime GRANT ALL ON SEQUENCES TO supabase_realtime_admin;
   END IF;
 END
 $$;

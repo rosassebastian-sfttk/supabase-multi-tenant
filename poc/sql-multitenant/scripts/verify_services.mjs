@@ -6,6 +6,7 @@ import { createClient } from '@supabase/supabase-js'
 
 const projectDir = resolve(import.meta.dirname, '..')
 const env = parseEnv(await readFile(resolve(projectDir, '.env.dev'), 'utf8'))
+const catalog = JSON.parse(await readFile(resolve(projectDir, 'tenants.json'), 'utf8')).tenants
 const phase = process.argv.includes('--phase') ? process.argv[process.argv.indexOf('--phase') + 1] : 'all'
 
 function parseEnv(source) {
@@ -30,7 +31,10 @@ function pass(message) {
 }
 
 function project(suffix) {
-  const id = suffix === 'A' ? 'poc-a' : 'poc-b'
+  // Tenant ids come from the same catalog the Realtime registration reads.
+  const entry = catalog.find((tenant) => tenant.env_suffix === suffix)
+  if (!entry) throw new Error(`No catalog tenant with env suffix ${suffix} in tenants.json`)
+  const id = entry.id
   return {
     id,
     base: `http://${id}.localhost:${env.API_GW_PORT}`,
@@ -374,7 +378,7 @@ async function verifyRealtimeUserScopedCDC() {
 
   // Create a second user in project A using a fresh client so we don't disturb
   // the first user's session.
-  const userBEmail = `realtime-cdc-b-${randomBytes(4).toString('hex')}@poc-a.local`
+  const userBEmail = `realtime-cdc-b-${randomBytes(4).toString('hex')}@${A.id}.local`
   const signUpClient = clientFor(A)
   const { data: signUpB, error: signUpErrorB } = await signUpClient.auth.signUp({
     email: userBEmail,
@@ -457,7 +461,7 @@ async function verifyRealtimeCdcRlsBoundary() {
   const a = userClients.get(A.id)
 
   // Create a second project A user with a fresh client.
-  const userBEmail = `realtime-cdc-rls-b-${randomBytes(4).toString('hex')}@poc-a.local`
+  const userBEmail = `realtime-cdc-rls-b-${randomBytes(4).toString('hex')}@${A.id}.local`
   const signUpClient = clientFor(A)
   const { data: signUpB, error: signUpErrorB } = await signUpClient.auth.signUp({
     email: userBEmail,

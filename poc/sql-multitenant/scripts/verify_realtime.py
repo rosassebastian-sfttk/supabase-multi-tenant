@@ -8,9 +8,7 @@ import sys
 
 from common import compose, load_env, require_compose_success
 from realtime_admin import RealtimeAdminClient
-
-
-DEFAULT_TENANTS = ("poc-a", "poc-b")
+from tenant_catalog import tenant_ids
 
 
 def verify_tenants(client: RealtimeAdminClient, tenant_ids: tuple[str, ...]) -> None:
@@ -34,7 +32,7 @@ def main() -> int:
     parser.add_argument(
         "tenant_ids",
         nargs="*",
-        help="tenant ids to verify (default: poc-a poc-b)",
+        help="tenant ids to verify (default: all catalog tenants)",
     )
     parser.add_argument(
         "--restart",
@@ -43,7 +41,7 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    tenant_ids = tuple(args.tenant_ids if args.tenant_ids else DEFAULT_TENANTS)
+    selected_ids = tuple(args.tenant_ids if args.tenant_ids else tenant_ids())
 
     try:
         env = load_env()
@@ -53,13 +51,13 @@ def main() -> int:
         )
         client.wait_for_api()
 
-        verify_tenants(client, tenant_ids)
+        verify_tenants(client, selected_ids)
         print("PASS: all requested Realtime tenants are registered and healthy")
 
         if args.restart:
             restart_realtime()
             client.wait_for_api()
-            verify_tenants(client, tenant_ids)
+            verify_tenants(client, selected_ids)
             print("PASS: Realtime tenants persisted across realtime container restart")
     except Exception as error:
         print(f"FAIL: {error}", file=sys.stderr)

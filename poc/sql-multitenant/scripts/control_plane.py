@@ -20,18 +20,17 @@ import register_realtime_tenants
 import register_storage_tenants
 import register_tenants
 import unregister_realtime_tenants
+from tenant_catalog import tenant_ids
 
 
-KNOWN_TENANTS = ("poc-a", "poc-b")
-
-
-def known_tenant_ids(tenant_ids: list[str] | None) -> list[str]:
-    if tenant_ids:
-        unknown = set(tenant_ids) - set(KNOWN_TENANTS)
+def known_tenant_ids(selected: list[str] | None) -> list[str]:
+    known = tenant_ids()
+    if selected:
+        unknown = set(selected) - set(known)
         if unknown:
             raise ValueError(f"Unknown tenant ids: {sorted(unknown)}")
-        return list(tenant_ids)
-    return list(KNOWN_TENANTS)
+        return list(selected)
+    return known
 
 
 def register(tenant_ids: list[str] | None, env: dict[str, str], *, repeat: bool = False) -> None:
@@ -147,7 +146,7 @@ def list_tenants(env: dict[str, str]) -> None:
 
     print("tenant_id | realtime | supavisor | storage")
     print("----------|----------|-----------|--------")
-    for tenant_id in KNOWN_TENANTS:
+    for tenant_id in tenant_ids():
         realtime_status = "yes" if tenant_id in realtime_registered else "no"
         supavisor_status = "unknown"
         storage_status = "unknown"
@@ -173,7 +172,7 @@ def default_catalog_path(env: dict[str, str]) -> str:
 def snapshot(tenant_ids: list[str] | None, env: dict[str, str], path: str) -> None:
     """Persist the list of tenants that should be registered."""
     ids = known_tenant_ids(tenant_ids)
-    catalog = {"tenants": ids}
+    catalog = {"tenants": ids}  # snapshot of ids that should be registered
     Path(path).write_text(json.dumps(catalog, indent=2), encoding="utf-8")
     print(f"PASS: catalog snapshot written to {path}")
 

@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Idempotently register A and B with Realtime's actual tenant API.
 
-This script is now a thin wrapper around scripts/realtime_admin.py so that the
-same tenant-management logic can be reused by the future dynamic provisioning
-control plane.
-"""
 
 from __future__ import annotations
 
@@ -13,32 +8,29 @@ import sys
 
 from common import load_env
 from realtime_admin import RealtimeAdminClient, slot_name_for
+from tenant_catalog import get_tenant, tenant_ids
 
 
-TENANTS = (
-    {"id": "poc-a", "db": "project_a", "host": "postgres-a", "suffix": "A"},
-    {"id": "poc-b", "db": "project_b", "host": "postgres-b", "suffix": "B"},
-)
-
-
-def get_tenant_config(tenant_id: str) -> dict[str, str]:
-    for tenant in TENANTS:
-        if tenant["id"] == tenant_id:
-            return tenant
-    raise ValueError(f"Unknown Realtime tenant: {tenant_id}")
+PUBLICATION_NAME = "supabase_realtime"
 
 
 def tenant_config(tenant_id: str, env: dict[str, str]) -> dict[str, str]:
-    tenant = get_tenant_config(tenant_id)
-    suffix = tenant["suffix"]
+    tenant = get_tenant(tenant_id)
+    suffix = tenant.env_suffix
     return {
-        "tenant_id": tenant["id"],
+        "tenant_id": tenant.id,
         "display_name": f"Project {suffix}",
-        "db_host": tenant["host"],
-        "db_name": env.get(f"TENANT_{suffix}_DB_NAME", tenant["db"]),
+        "db_host": tenant.db_host,
+        "db_name": tenant.resolve_db_name(env),
+        # Realtime runs its tenant migrations as this role. They SET
+        # log_min_messages, which only a superuser may change, so the default
+        # must be supabase_admin, not supabase_realtime_admin.
         "db_user": env.get(f"REALTIME_DB_USER_{suffix}", "supabase_admin"),
-        "db_password": env[f"TENANT_{suffix}_ADMIN_PASSWORD"],
-        "jwt_secret": env[f"TENANT_{suffix}_JWT_SECRET"],
+        "db_password": env[tenant.env_key("ADMIN_PASSWORD")],
+        "jwt_secret": env[tenant.env_key("JWT_SECRET")],
+        # Publication created by init/full-stack-control.sql. Without it Realtime
+        # falls back to its messages-only publication and Postgres Changes never fires.
+        "publication": PUBLICATION_NAME,
     }
 
 
@@ -61,6 +53,7 @@ def register_tenant(tenant_id: str, env: dict[str, str], client: RealtimeAdminCl
         db_password=config["db_password"],
         jwt_secret=config["jwt_secret"],
         slot_name=slot_name_for(tenant_id),
+        publication=config["publication"],
     )
 
     stored = client.get_tenant(config["tenant_id"])
@@ -88,7 +81,7 @@ def verify_tenant(tenant_id: str, env: dict[str, str], client: RealtimeAdminClie
 
 
 def list_tenant_ids() -> list[str]:
-    return [tenant["id"] for tenant in TENANTS]
+    return tenant_ids()
 
 
 def main() -> int:

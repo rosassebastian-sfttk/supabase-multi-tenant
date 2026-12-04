@@ -1,0 +1,16 @@
+{
+  "tenants": [
+    {
+      "id": "poc-a",
+      "db_host": "postgres-a",
+      "db_name": "project_a",
+      "env_suffix": "A"
+    },
+    {
+      "id": "poc-b",
+      "db_host": "postgres-b",
+      "db_name": "project_b",
+      "env_suffix": "B"
+    }
+  ]
+}
