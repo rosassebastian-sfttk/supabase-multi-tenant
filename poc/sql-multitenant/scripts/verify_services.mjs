@@ -480,10 +480,8 @@ async function verifyRealtimeCdcRlsBoundary() {
   const runId = `user-cdc-rls-${randomBytes(6).toString('hex')}`
   const receivedUnfiltered = []
 
-  // User A subscribes WITHOUT an owner_id filter. With server-side RLS this
-  // should receive no rows (or only rows owned by A). In the current Realtime
-  // image it receives all rows because CDC reads from the WAL as the
-  // replication role.
+  // User A subscribes WITHOUT an owner_id filter. Realtime must apply A's RLS
+  // policies to CDC events, so A receives only rows A can SELECT.
   const unfilteredChannel = a.client.channel(runId, {
     config: { postgres_changes_options: { wait: true, timeout: 12000 } },
   })
@@ -500,20 +498,115 @@ async function verifyRealtimeCdcRlsBoundary() {
     .insert({ owner_id: userB.id, project_id: A.id, payload: probeB })
   assert(!insertErrorB, `User B CDC insert failed: ${insertErrorB?.message}`)
 
-  // Wait to see if the unfiltered subscription receives user B's row.
-  await new Promise((resolvePromise) => setTimeout(resolvePromise, 1500))
+  // Positive control: user A's own row must reach the unfiltered channel,
+  // otherwise "no cross-user rows" could just mean nothing was delivered.
+  const probeA = `unfiltered-user-a-cdc-${runId}`
+  const { error: insertErrorA } = await a.client
+    .from('tenant_owned_records')
+    .insert({ owner_id: a.user.id, project_id: A.id, payload: probeA })
+  assert(!insertErrorA, `User A CDC insert failed: ${insertErrorA?.message}`)
+  await waitUntil(
+    () => receivedUnfiltered.some((row) => row.payload === probeA),
+    'unfiltered user A CDC channel receives its own row',
+  )
 
+  // Fails if Realtime delivers B's INSERT to A's unfiltered subscription.
   const receivedCrossUser = receivedUnfiltered.some((row) => row.payload === probeB)
-  if (receivedCrossUser) {
-    console.warn(
-      'WARN: Realtime Postgres Changes without owner_id filter received another user\'s row. '
-      + 'This is expected with the current Realtime image because CDC reads the WAL as the replication role '
-      + 'and does not re-evaluate RLS policies as the authenticated user. '
-      + 'Use explicit owner_id filters to enforce user-level boundaries until Realtime supports server-side RLS in CDC.'
-    )
-  }
+  assert(
+    !receivedCrossUser,
+    'Realtime CDC delivered user B\'s INSERT to user A\'s unfiltered subscription: '
+    + 'RLS is NOT enforced for Postgres Changes in this Realtime image. Filter by owner_id in clients.',
+  )
 
-  pass('Realtime CDC boundary documented: channel filters are the current user-level isolation mechanism')
+  pass('Realtime CDC enforces RLS per subscriber: unfiltered user A received its own INSERT and did not receive user B\'s INSERT')
+
+  // UPDATE: subscribe A to UPDATE events without owner_id filter.
+  const updateReceivedA = []
+  const updateChannel = a.client.channel(`${runId}-update`, {
+    config: { postgres_changes_options: { wait: true, timeout: 12000 } },
+  })
+  updateChannel.on('postgres_changes', {
+    event: 'UPDATE', schema: 'public', table: 'tenant_owned_records',
+  }, (payload) => updateReceivedA.push(payload.new))
+  channels.push(updateChannel)
+  await subscribeWithRetry(updateChannel, 'unfiltered user A CDC UPDATE channel')
+
+  // B creates and then updates its own row; A must not receive the UPDATE.
+  const updateProbeB = `update-user-b-cdc-${runId}`
+  const { data: insertedB, error: insertUpdateErrorB } = await clientB
+    .from('tenant_owned_records')
+    .insert({ owner_id: userB.id, project_id: A.id, payload: updateProbeB })
+    .select('id')
+    .single()
+  assert(!insertUpdateErrorB, `User B CDC UPDATE setup insert failed: ${insertUpdateErrorB?.message}`)
+  const { error: updateErrorB } = await clientB
+    .from('tenant_owned_records')
+    .update({ payload: `${updateProbeB}-updated` })
+    .eq('id', insertedB.id)
+  assert(!updateErrorB, `User B CDC update failed: ${updateErrorB?.message}`)
+
+  // Positive control: A updates its own row and must receive that UPDATE.
+  const updateProbeA = `update-user-a-cdc-${runId}`
+  const { data: insertedA, error: insertUpdateErrorA } = await a.client
+    .from('tenant_owned_records')
+    .insert({ owner_id: a.user.id, project_id: A.id, payload: updateProbeA })
+    .select('id')
+    .single()
+  assert(!insertUpdateErrorA, `User A CDC UPDATE setup insert failed: ${insertUpdateErrorA?.message}`)
+  const { error: updateErrorA } = await a.client
+    .from('tenant_owned_records')
+    .update({ payload: `${updateProbeA}-updated` })
+    .eq('id', insertedA.id)
+  assert(!updateErrorA, `User A CDC update failed: ${updateErrorA?.message}`)
+  await waitUntil(
+    () => updateReceivedA.some((row) => row.payload === `${updateProbeA}-updated`),
+    'unfiltered user A CDC UPDATE channel receives its own update',
+  )
+
+  const receivedCrossUpdate = updateReceivedA.some((row) => row.payload === `${updateProbeB}-updated`)
+  assert(
+    !receivedCrossUpdate,
+    'Realtime CDC delivered user B\'s UPDATE to user A\'s unfiltered subscription: '
+    + 'RLS is NOT enforced for UPDATE events in this Realtime image.',
+  )
+  pass('Realtime CDC enforces RLS for UPDATE: unfiltered user A received its own UPDATE and did not receive user B\'s UPDATE')
+
+  // DELETE: the Realtime docs state DELETE events are not filtered by RLS.
+  // Record what happens instead of assuming it, without failing the run.
+  const deleteReceivedA = []
+  const deleteChannel = a.client.channel(`${runId}-delete`, {
+    config: { postgres_changes_options: { wait: true, timeout: 12000 } },
+  })
+  deleteChannel.on('postgres_changes', {
+    event: 'DELETE', schema: 'public', table: 'tenant_owned_records',
+  }, (payload) => deleteReceivedA.push(payload.old))
+  channels.push(deleteChannel)
+  await subscribeWithRetry(deleteChannel, 'unfiltered user A CDC DELETE channel')
+
+  const deleteProbeB = `delete-user-b-cdc-${runId}`
+  const { data: deletedB, error: deleteInsertErrorB } = await clientB
+    .from('tenant_owned_records')
+    .insert({ owner_id: userB.id, project_id: A.id, payload: deleteProbeB })
+    .select('id')
+    .single()
+  assert(!deleteInsertErrorB, `User B CDC DELETE setup insert failed: ${deleteInsertErrorB?.message}`)
+  const { error: deleteErrorB } = await clientB
+    .from('tenant_owned_records')
+    .delete()
+    .eq('id', deletedB.id)
+  assert(!deleteErrorB, `User B CDC delete failed: ${deleteErrorB?.message}`)
+
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 3000))
+  const deleteLeakedToA = deleteReceivedA.some((row) => row.id === deletedB.id)
+  // Known limitation, reported without failing the run: Realtime docs say DELETE
+  // payloads are not RLS-filtered. When Realtime fixes this, the leak check
+  // below becomes a PASS (user A must NOT receive user B's DELETE) and the
+  // README limit should be removed.
+  if (deleteLeakedToA) {
+    console.log('KNOWN LIMITATION: Realtime CDC DELETE is not RLS-filtered: user A\'s unfiltered subscription received user B\'s DELETE (documented; not a failure)')
+  } else {
+    pass('Realtime CDC DELETE is RLS-filtered: user A\'s unfiltered subscription did NOT receive user B\'s DELETE (previously a known limitation; update the README)')
+  }
 }
 
 async function ensureBucket(admin, bucket, isPublic) {
@@ -697,6 +790,7 @@ try {
     await verifyPrivateChannels()
     await verifyRealtimeReconnection()
     await verifyRealtimeUserScopedCDC()
+    await verifyRealtimeCdcRlsBoundary()
     await verifyStorageAndFunctions()
     await verifyPersistence()
   }

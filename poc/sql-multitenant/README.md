@@ -97,17 +97,21 @@ The catalog snapshot is written to `.realtime-tenant-catalog.json` by default (c
 
 ### Realtime security model
 
-This stack demonstrates **project-level isolation** (tenant A cannot see tenant B) and **user-level isolation through channel filters** (`owner_id=eq.<uuid>`). The verifier confirms both.
+This stack demonstrates **project-level isolation** (tenant A cannot see tenant B) and **user-level isolation enforced by RLS for Postgres Changes**. The verifier confirms both.
 
-It does **not** yet implement server-side RLS evaluation for Postgres Changes. Realtime's replication role reads the WAL directly, so row-level security policies are not evaluated again at the CDC boundary in the current `supabase/realtime:v2.148.3` image. A client that subscribes without an `owner_id` filter, or with another user's `owner_id`, could receive rows that REST/GraphQL would hide. The verifier includes a test that documents this behavior.
+With `supabase/realtime:v2.148.3`, the verifier checks that a Postgres Changes subscription opened by user A **without** an `owner_id` filter:
 
-The codebase is prepared for a future Realtime version that evaluates RLS as the authenticated user:
+- receives A's own `INSERT` or `UPDATE` on `tenant_owned_records` (positive control), and
+- does **not** receive the `INSERT` or `UPDATE` made by user B in the same project.
 
-- `supabase_realtime_admin` is created with `LOGIN REPLICATION NOBYPASSRLS`.
-- A dedicated `SELECT` policy allows it to read rows for CDC without bypassing RLS.
-- `zz-fix-realtime-schema-permissions.sh` grants it permissions on the `realtime` schema.
+This shows that Realtime applies the subscriber's RLS policies to CDC `INSERT` and `UPDATE` events in this image, so the `owner_id` filter is not required for user-level isolation of those events.
 
-Until Realtime natively evaluates RLS in CDC, enforce user-level boundaries by subscribing with explicit filters and validating `owner_id` in application code.
+Limits:
+
+- `DELETE` events are **not** filtered by RLS, which matches the [Realtime Postgres Changes guide](https://supabase.com/docs/guides/realtime/postgres-changes). The verifier reports this as a `KNOWN LIMITATION` and does not fail on it: user A's unfiltered subscription receives user B's `DELETE`. Clients must filter `DELETE` payloads themselves and must not rely on RLS for them. When a future Realtime version filters `DELETE` by RLS, the verifier prints `PASS` instead and this limit should be removed.
+- The check runs once per `verify`. It is evidence for this image version, not a guarantee for future Realtime versions.
+
+The `supabase_realtime_admin` role is created with `LOGIN REPLICATION NOBYPASSRLS`, and its `SELECT` policy is `USING (true)`. `zz-fix-realtime-schema-permissions.sh` grants it permissions on the `realtime` schema.
 
 `stop` stops this stack. `down` removes only this stack's containers and network and retains named volumes. Neither command targets the original Supabase Compose project or the SQL-only PoC. There is intentionally no volume-deletion command in this script; inspect the Compose project and backups before manually deleting any data.
 

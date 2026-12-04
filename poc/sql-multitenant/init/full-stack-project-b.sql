@@ -58,8 +58,7 @@ ALTER TABLE public.tenant_owned_records ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.tenant_owned_records REPLICA IDENTITY FULL;
 
 -- Allow authenticated users to manage only rows they own. Realtime Postgres
--- Changes will respect these policies when the tenant is configured with a
--- non-BYPASSRLS replication user.
+-- Changes applies these policies to each subscriber (verified by verify_services.mjs).
 DROP POLICY IF EXISTS tenant_owned_records_select_b ON public.tenant_owned_records;
 CREATE POLICY tenant_owned_records_select_b
   ON public.tenant_owned_records FOR SELECT TO authenticated
@@ -85,8 +84,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON public.tenant_owned_records TO authentic
 GRANT SELECT ON public.tenant_owned_records TO anon;
 GRANT SELECT ON public.tenant_owned_records TO supabase_realtime_admin;
 
--- Allow Realtime's replication role to read all rows for CDC without needing
--- BYPASSRLS. User-scoped filtering happens at the channel subscription level.
+-- Allow Realtime's replication role to read rows for CDC without needing
+-- BYPASSRLS. Per-subscriber visibility is enforced by the policies above.
 DROP POLICY IF EXISTS tenant_owned_records_realtime_select_b ON public.tenant_owned_records;
 CREATE POLICY tenant_owned_records_realtime_select_b
   ON public.tenant_owned_records FOR SELECT TO supabase_realtime_admin
