@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS public.tenant_probe (
 ALTER TABLE public.tenant_probe ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS tenant_probe_read_b ON public.tenant_probe;
 CREATE POLICY tenant_probe_read_b
-  ON public.tenant_probe FOR SELECT TO anon, authenticated
+  ON public.tenant_probe FOR SELECT TO anon, authenticated, viewer, editor
   USING (project_id = 'poc-b');
 INSERT INTO public.tenant_probe (project_id, marker)
 VALUES ('poc-b', 'PROJECT_B_ONLY')
@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS public.vector_probe (
 ALTER TABLE public.vector_probe ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS vector_probe_read_b ON public.vector_probe;
 CREATE POLICY vector_probe_read_b
-  ON public.vector_probe FOR SELECT TO anon, authenticated
+  ON public.vector_probe FOR SELECT TO anon, authenticated, viewer, editor
   USING (project_id = 'poc-b');
 INSERT INTO public.vector_probe (id, project_id, embedding)
 VALUES (1, 'poc-b', '[0,1,0]')
@@ -46,7 +46,7 @@ AS $$
   ORDER BY v.embedding <-> query_embedding::extensions.vector
   LIMIT 1
 $$;
-GRANT EXECUTE ON FUNCTION public.nearest_vector_probe(text) TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.nearest_vector_probe(text) TO anon, authenticated, service_role, viewer;
 
 CREATE TABLE IF NOT EXISTS public.tenant_owned_records (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

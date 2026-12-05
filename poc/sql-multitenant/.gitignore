@@ -1,4 +1,6 @@
 .env
 .env.dev
+*.bak
 __pycache__/
 node_modules/
+.env.dev.old

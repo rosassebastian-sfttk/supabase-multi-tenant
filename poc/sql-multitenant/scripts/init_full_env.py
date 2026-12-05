@@ -39,6 +39,10 @@ SECRET_LENGTHS = {
     "RUSTFS_ACCESS_KEY": 16,
     "RUSTFS_SECRET_KEY": 32,
     "DASHBOARD_PASSWORD": 24,
+    "IDENTITY_JWT_SECRET": 32,
+    "TOKEN_EXCHANGE_DB_PASSWORD": 32,
+    "IDENTITY_DB_PASSWORD": 32,
+    "SEED_MEMBER_PASSWORD": 16,
 }
 
 
@@ -65,9 +69,25 @@ def api_key(secret: str, role: str) -> str:
     return f"{signing_input}.{b64url(signature)}"
 
 
+def add_missing_secrets() -> int:
+    """Append secrets added after .env.dev was generated; existing values are never touched."""
+    text = OUTPUT.read_text(encoding="utf-8")
+    present = {line.partition("=")[0] for line in text.splitlines()}
+    new = {n: secrets.token_hex(k) for n, k in SECRET_LENGTHS.items() if n not in present}
+    if not new:
+        print(".env.dev already has every secret; it was left unchanged")
+        return 0
+    with OUTPUT.open("a", encoding="utf-8") as env_file:
+        if not text.endswith("\n"):
+            env_file.write("\n")
+        env_file.writelines(f"{name}={value}\n" for name, value in new.items())
+    print(f"Appended {len(new)} new secret(s) to .env.dev; existing values were left unchanged.")
+    return 0
+
+
 def main() -> int:
     if OUTPUT.exists():
-        raise SystemExit(".env.dev already exists; it was left unchanged")
+        return add_missing_secrets()
 
     values: dict[str, str] = {
         name: secrets.token_hex(length) for name, length in SECRET_LENGTHS.items()
@@ -86,9 +106,8 @@ def main() -> int:
             found.add(key)
         rendered.append(line)
 
-    missing = set(values) - found
-    if missing:
-        raise SystemExit(f"Template is missing generated values: {', '.join(sorted(missing))}")
+    # Secrets the template does not list (added later) are appended.
+    rendered += [f"{key}={values[key]}" for key in sorted(set(values) - found)]
 
     descriptor = os.open(OUTPUT, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as env_file:

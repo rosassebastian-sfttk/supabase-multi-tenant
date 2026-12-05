@@ -48,13 +48,6 @@ static_resources:
                             value: "%DOWNSTREAM_LOCAL_PORT%"
                           append_action: OVERWRITE_IF_EXISTS_OR_ADD
                       routes:
-                        - name: project_a_auth
-                          match:
-                            prefix: /auth/v1/
-                          route:
-                            cluster: auth_a
-                            prefix_rewrite: /
-                            timeout: 30s
                         - name: project_a_graphql
                           match:
                             prefix: /graphql/v1
@@ -111,19 +104,46 @@ static_resources:
                             prefix: /
                           direct_response:
                             status: 404
+                    - name: identity
+                      domains:
+                        - "identity.localhost:18000"
+                      cors:
+                        allow_origin_string_match:
+                          - exact: "http://identity.localhost:18000"
+                          - exact: "http://poc-a.localhost:18000"
+                          - exact: "http://poc-b.localhost:18000"
+                        allow_methods: "GET,POST,OPTIONS"
+                        allow_headers: "authorization,apikey,content-type,x-client-info,x-supabase-api-version"
+                        max_age: "3600"
+                      routes:
+                        - name: identity_auth_login
+                          match:
+                            safe_regex:
+                              regex: "/auth/v1/(token|signup|user|logout|settings|health)"
+                          route:
+                            cluster: auth_identity
+                            regex_rewrite:
+                              pattern:
+                                regex: "^/auth/v1"
+                              substitution: ""
+                            timeout: 30s
+                        - name: identity_token_exchange
+                          match:
+                            prefix: /exchange/v1/token
+                          route:
+                            cluster: token_exchange
+                            timeout: 10s
+                        - name: identity_default_deny
+                          match:
+                            prefix: /
+                          direct_response:
+                            status: 404
                     - name: project_b
                       domains:
                         - "poc-b.localhost:18000"
                       cors: *cors
                       request_headers_to_add: *trusted_tenant_headers
                       routes:
-                        - name: project_b_auth
-                          match:
-                            prefix: /auth/v1/
-                          route:
-                            cluster: auth_b
-                            prefix_rewrite: /
-                            timeout: 30s
                         - name: project_b_graphql
                           match:
                             prefix: /graphql/v1
@@ -194,6 +214,34 @@ static_resources:
                   headers_with_underscores_action: REJECT_REQUEST
 
   clusters:
+    - name: auth_identity
+      connect_timeout: 3s
+      type: STRICT_DNS
+      dns_lookup_family: V4_ONLY
+      lb_policy: ROUND_ROBIN
+      load_assignment:
+        cluster_name: auth_identity
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address:
+                      address: auth-identity
+                      port_value: 9999
+    - name: token_exchange
+      connect_timeout: 3s
+      type: STRICT_DNS
+      dns_lookup_family: V4_ONLY
+      lb_policy: ROUND_ROBIN
+      load_assignment:
+        cluster_name: token_exchange
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address:
+                      address: token-exchange
+                      port_value: 8080
     - name: auth_a
       connect_timeout: 3s
       type: STRICT_DNS
