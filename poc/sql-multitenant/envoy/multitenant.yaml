@@ -99,6 +99,17 @@ static_resources:
                             prefix_rewrite: /
                             timeout: 410s
                             idle_timeout: 160s
+                        - name: project_a_auth
+                          match:
+                            safe_regex:
+                              regex: "/auth/v1/(token|user|logout)"
+                          route:
+                            cluster: auth_a
+                            regex_rewrite:
+                              pattern:
+                                regex: "^/auth/v1"
+                              substitution: ""
+                            timeout: 30s
                         - name: project_a_default_deny
                           match:
                             prefix: /
@@ -195,6 +206,17 @@ static_resources:
                             prefix_rewrite: /
                             timeout: 410s
                             idle_timeout: 160s
+                        - name: project_b_auth
+                          match:
+                            safe_regex:
+                              regex: "/auth/v1/(token|user|logout)"
+                          route:
+                            cluster: auth_b
+                            regex_rewrite:
+                              pattern:
+                                regex: "^/auth/v1"
+                              substitution: ""
+                            timeout: 30s
                         - name: project_b_default_deny
                           match:
                             prefix: /

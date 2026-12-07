@@ -223,6 +223,8 @@ services:
     depends_on:
       postgres-a:
         condition: service_healthy
+    ports:
+      - "127.0.0.1:${AUTH_A_ADMIN_PORT:-18031}:9999"
     environment:
       GOTRUE_API_HOST: 0.0.0.0
       GOTRUE_API_PORT: 9999
@@ -234,8 +236,8 @@ services:
       GOTRUE_DISABLE_SIGNUP: "true"
       GOTRUE_JWT_ADMIN_ROLES: service_role
       GOTRUE_JWT_AUD: authenticated
-      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
-      GOTRUE_JWT_EXP: "3600"
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: viewer
+      GOTRUE_JWT_EXP: "300"
       GOTRUE_JWT_SECRET: ${TENANT_A_JWT_SECRET}
       GOTRUE_JWT_ISSUER: http://poc-a.localhost:${API_GW_PORT}/auth/v1
       GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
@@ -261,6 +263,8 @@ services:
     depends_on:
       postgres-b:
         condition: service_healthy
+    ports:
+      - "127.0.0.1:${AUTH_B_ADMIN_PORT:-18032}:9999"
     environment:
       GOTRUE_API_HOST: 0.0.0.0
       GOTRUE_API_PORT: 9999
@@ -272,8 +276,8 @@ services:
       GOTRUE_DISABLE_SIGNUP: "true"
       GOTRUE_JWT_ADMIN_ROLES: service_role
       GOTRUE_JWT_AUD: authenticated
-      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
-      GOTRUE_JWT_EXP: "3600"
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: viewer
+      GOTRUE_JWT_EXP: "300"
       GOTRUE_JWT_SECRET: ${TENANT_B_JWT_SECRET}
       GOTRUE_JWT_ISSUER: http://poc-b.localhost:${API_GW_PORT}/auth/v1
       GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
