@@ -73,6 +73,7 @@ case "${1:-help}" in
     POC_STACK=full python3 scripts/ensure_bucket.py
     compose up -d --wait auth-a auth-b rest-a rest-b storage meta-a meta-b functions-a functions-b studio-a studio-b api-gw test-client
     POC_STACK=full python3 scripts/control_plane.py register
+    POC_STACK=full python3 scripts/verify_realtime.py
     POC_STACK=full python3 scripts/control_plane.py snapshot
     POC_STACK=full python3 scripts/prepare_test_fixtures.py
     echo "PASS: Project A and B services are running"
