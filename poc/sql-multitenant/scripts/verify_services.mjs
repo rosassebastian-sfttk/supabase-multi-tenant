@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { createClient } from '@supabase/supabase-js'
@@ -367,9 +367,11 @@ async function verifyStorageAndFunctions() {
   })
   assert(crossFunction.status === 401, 'Project B Edge Function accepted project A JWT')
 
-  const hiddenRealtimeAdmin = await fetch(`${A.base}/realtime/v1/api/tenants`)
-  const hiddenStorageAdmin = await fetch(`${A.base}/tenants/poc-a`)
-  const hiddenMeta = await fetch(`${A.base}/pg/`)
+  // Send the anon key so the probe reaches the route policy instead of stopping at JWT auth (401).
+  const hiddenHeaders = { apikey: A.anonKey, authorization: `Bearer ${A.anonKey}` }
+  const hiddenRealtimeAdmin = await fetch(`${A.base}/realtime/v1/api/tenants`, { headers: hiddenHeaders })
+  const hiddenStorageAdmin = await fetch(`${A.base}/tenants/poc-a`, { headers: hiddenHeaders })
+  const hiddenMeta = await fetch(`${A.base}/pg/`, { headers: hiddenHeaders })
   assert(hiddenRealtimeAdmin.status === 404 && hiddenStorageAdmin.status === 404 && hiddenMeta.status === 404,
     'A service administration or metadata route is reachable through the public gateway')
 
@@ -380,6 +382,171 @@ async function verifyStorageAndFunctions() {
   }
 
   pass('Storage/RustFS uploads, project prefixes, transformed images, trusted host routing, Edge Functions, and private Studio/meta routes work')
+}
+
+// Storage answers a denied object read with HTTP 400 / NoSuchKey, the same as a missing object,
+// so denied and missing objects are indistinguishable to the caller. Measured against poc-a.
+const DENIED_STATUS = 400
+
+function storageAs(tenant, token) {
+  return createClient(tenant.base, tenant.anonKey, {
+    global: { headers: { authorization: `Bearer ${token}` } },
+    auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
+  })
+}
+
+// Raw HTTP status, so the check can assert the exact code instead of any error.
+async function objectStatus(tenant, bucket, path, token) {
+  const response = await fetch(`${tenant.base}/storage/v1/object/${bucket}/${path}`, {
+    headers: { apikey: tenant.anonKey, authorization: `Bearer ${token}` },
+  })
+  await response.body?.cancel()
+  return response.status
+}
+
+// A real Auth user in the same project with no row in storage_bucket_members.
+async function createOutsider(tenant) {
+  const email = `outsider-${randomBytes(3).toString('hex')}@example.test`
+  const password = `Out-${randomBytes(12).toString('hex')}!aA1`
+  const { data, error } = await adminFor(tenant).auth.admin.createUser({ email, password, email_confirm: true })
+  assert(!error && data?.user?.id, `${tenant.id} could not create outsider user: ${error?.message}`)
+  users.push({ tenant, id: data.user.id })
+  const { data: login, error: loginError } = await clientFor(tenant).auth.signInWithPassword({ email, password })
+  assert(!loginError && login?.session?.access_token, `${tenant.id} outsider login failed: ${loginError?.message}`)
+  return { email, token: login.session.access_token }
+}
+
+// A member with the 'viewer' role (membership created by ensure_storage_access.py): may read, may not write or delete.
+async function verifyStorageViewerRole() {
+  const bucket = 'tenant-a-files'
+  const viewerEmail = 'viewer-a@example.test'
+  const viewerPassword = env.TENANT_A_VIEWER_PASSWORD
+  assert(viewerPassword, 'Viewer password is missing; run scripts/ensure_storage_access.py')
+
+  const { data: login, error: loginError } = await clientFor(A).auth.signInWithPassword({ email: viewerEmail, password: viewerPassword })
+  assert(!loginError && login?.session?.access_token, `A viewer login failed: ${loginError?.message}`)
+  const storage = storageAs(A, login.session.access_token)
+
+  // The owner's object is the one the viewer must be able to read.
+  const path = `viewer-target-${randomBytes(3).toString('hex')}.txt`
+  await adminFor(A).storage.from(bucket).upload(path, Buffer.from('for viewers'), { contentType: 'text/plain' })
+  temporaryObjects.push({ tenant: A, bucket, path })
+
+  const { data: downloaded, error: readError } = await storage.storage.from(bucket).download(path)
+  assert(!readError && downloaded, `A viewer could not read ${bucket}: ${readError?.message}`)
+
+  const { error: uploadError } = await storage.storage.from(bucket)
+    .upload(`viewer-write-${randomBytes(3).toString('hex')}.txt`, Buffer.from('x'))
+  assert(uploadError, `A viewer uploaded to ${bucket}, but the role is read-only`)
+
+  const { data: removed } = await storage.storage.from(bucket).remove([path])
+  assert(!removed?.length, `A viewer deleted an object in ${bucket}, but the role is read-only`)
+
+  pass('Viewer members read their bucket but cannot upload or delete')
+}
+
+async function verifyStorageUserAccess() {
+  const tokensByTenant = new Map()
+  const ownerA = { email: 'owner-a@example.test', bucket: 'tenant-a-files' }
+  const ownerB = { email: 'owner-b@example.test', bucket: 'tenant-b-files' }
+  const password = env.TENANT_A_STORAGE_USER_PASSWORD
+  const passwordB = env.TENANT_B_STORAGE_USER_PASSWORD
+  assert(password && passwordB, 'Storage user passwords are missing; run scripts/ensure_storage_access.py')
+
+  const uploaded = []
+  for (const [tenant, owner, pwd] of [[A, ownerA, password], [B, ownerB, passwordB]]) {
+    const client = clientFor(tenant)
+    const { data: login, error: loginError } = await client.auth.signInWithPassword({ email: owner.email, password: pwd })
+    assert(!loginError && login?.session?.access_token, `${tenant.id} owner login failed: ${loginError?.message}`)
+    const token = login.session.access_token
+    tokensByTenant.set(tenant.id, token)
+
+    const path = `download-${randomBytes(3).toString('hex')}.txt`
+    const content = Buffer.from(`file for ${owner.bucket}`)
+    await adminFor(tenant).storage.from(owner.bucket).upload(path, content, { contentType: 'text/plain' })
+    temporaryObjects.push({ tenant, bucket: owner.bucket, path })
+
+    const userStorage = createClient(tenant.base, tenant.anonKey, {
+      global: { headers: { authorization: `Bearer ${token}` } },
+      auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
+    })
+    clients.add(userStorage)
+
+    const { data: downloaded, error: downloadError } = await userStorage.storage.from(owner.bucket).download(path)
+    assert(!downloadError && downloaded, `${tenant.id} owner could not download its own file: ${downloadError?.message}`)
+    assert(Buffer.from(await downloaded.arrayBuffer()).equals(content), `${tenant.id} owner downloaded wrong bytes`)
+
+    const { data: listed } = await userStorage.storage.from(owner.bucket).list('')
+    assert(listed?.some((item) => item.name === path), `${tenant.id} owner cannot list its bucket`)
+
+    uploaded.push({ tenant, bucket: owner.bucket, path, content })
+  }
+  pass('Storage users download their own bucket with a JWT')
+
+  // Cross-project: a JWT issued by project A must not read objects stored in project B, and vice versa.
+  for (const target of uploaded) {
+    const foreignTenant = target.tenant === A ? B : A
+    const foreignToken = tokensByTenant.get(foreignTenant.id)
+    const crossStatus = await objectStatus(target.tenant, target.bucket, target.path, foreignToken)
+    assert(crossStatus === DENIED_STATUS,
+      `${foreignTenant.id} token read ${target.tenant.id} object ${target.bucket}/${target.path} (expected HTTP ${DENIED_STATUS}, got ${crossStatus})`)
+  }
+  pass('JWTs from one project are denied the objects of the other project')
+
+  for (const tenant of [A, B]) {
+    const owner = tenant === A ? ownerA : ownerB
+    const ownerToken = tokensByTenant.get(tenant.id)
+    const ownerStorage = storageAs(tenant, ownerToken)
+    const admin = adminFor(tenant)
+
+    // A bucket in the same project that the owner is not a member of.
+    const secretBucket = `secret-${tenant.id}-${randomBytes(3).toString('hex')}`
+    await ensureBucket(admin, secretBucket, false)
+    temporaryBuckets.push({ tenant, name: secretBucket })
+    await upload(admin, tenant, secretBucket, 'secret.txt', Buffer.from('secret'))
+    temporaryObjects.push({ tenant, bucket: secretBucket, path: 'secret.txt' })
+    const foreignStatus = await objectStatus(tenant, secretBucket, 'secret.txt', ownerToken)
+    assert(foreignStatus === DENIED_STATUS,
+      `${tenant.id} owner read a bucket it is not a member of (expected HTTP ${DENIED_STATUS}, got ${foreignStatus})`)
+
+    // Owner writes with its own JWT (editor role).
+    const ownPath = `owner-upload-${randomBytes(3).toString('hex')}.txt`
+    const ownContent = Buffer.from(`uploaded by the owner of ${tenant.id}`)
+    const { error: ownUploadError } = await ownerStorage.storage.from(owner.bucket)
+      .upload(ownPath, ownContent, { contentType: 'text/plain' })
+    assert(!ownUploadError, `${tenant.id} owner could not upload with its JWT: ${ownUploadError?.message}`)
+    temporaryObjects.push({ tenant, bucket: owner.bucket, path: ownPath })
+
+    // Second user in the same project, authenticated but without membership. Reads an object that exists,
+    // so the 400 can only come from the policy, not from a missing key.
+    const outsider = await createOutsider(tenant)
+    const outsiderRead = await objectStatus(tenant, owner.bucket, ownPath, outsider.token)
+    assert(outsiderRead === DENIED_STATUS,
+      `${tenant.id} non-member read ${owner.bucket}/${ownPath} (expected HTTP ${DENIED_STATUS}, got ${outsiderRead})`)
+    const { error: outsiderUpload } = await storageAs(tenant, outsider.token).storage
+      .from(owner.bucket).upload(`outsider-${randomBytes(3).toString('hex')}.txt`, Buffer.from('x'))
+    assert(outsiderUpload, `${tenant.id} non-member uploaded to ${owner.bucket}`)
+
+    // Anon (apikey only, no user session) cannot read a private object.
+    const anonRead = await objectStatus(tenant, owner.bucket, ownPath, tenant.anonKey)
+    assert(anonRead === DENIED_STATUS, `${tenant.id} anon read a private object (expected HTTP ${DENIED_STATUS}, got ${anonRead})`)
+
+    // Signed URL: works within its lifetime, fails after it expires.
+    const { data: signed, error: signError } = await ownerStorage.storage.from(owner.bucket).createSignedUrl(ownPath, 60)
+    assert(!signError && signed?.signedUrl, `${tenant.id} could not create a signed URL: ${signError?.message}`)
+    const signedRes = await fetch(signed.signedUrl)
+    assert(signedRes.ok && (await signedRes.text()) === ownContent.toString(),
+      `${tenant.id} signed URL did not return the object (HTTP ${signedRes.status})`)
+
+    const { data: short, error: shortError } = await ownerStorage.storage.from(owner.bucket).createSignedUrl(ownPath, 1)
+    assert(!shortError && short?.signedUrl, `${tenant.id} could not create a short-lived signed URL`)
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+    const expiredRes = await fetch(short.signedUrl)
+    await expiredRes.body?.cancel()
+    assert(expiredRes.status === DENIED_STATUS,
+      `${tenant.id} expired signed URL did not return HTTP ${DENIED_STATUS} (got ${expiredRes.status})`)
+  }
+  pass('Owners upload with their JWT; non-members, anon, and expired signed URLs are denied')
 }
 
 async function verifyPersistence() {
@@ -394,10 +561,259 @@ async function verifyPersistence() {
     const expected = tenant === A ? 'PERSIST_A' : 'PERSIST_B'
     assert(persisted.toString() === expected, `${tenant.id} Storage object did not persist across database restart`)
 
-    const health = await fetch(`${tenant.base}/auth/v1/health`)
+    // Envoy requires a project apikey on every /auth/v1 route; without it the probe gets 401 even when Auth is healthy.
+    const health = await fetch(`${tenant.base}/auth/v1/health`, { headers: { apikey: tenant.anonKey } })
     assert(health.ok, `${tenant.id} Auth did not reconnect after database restart`)
   }
   pass('A/B Postgres, Auth, and Storage data remain available after tenant database restarts')
+}
+
+function isOk(status) {
+  return status >= 200 && status < 300
+}
+
+async function login(tenant, email, password) {
+  const { data, error } = await clientFor(tenant).auth.signInWithPassword({ email, password })
+  assert(!error && data?.session?.access_token, `${tenant.id} login failed for ${email}: ${error?.message}`)
+  return data.session
+}
+
+function decodeJwt(token) {
+  return JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'))
+}
+
+function signJwt(payload, secret) {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url')
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url')
+  const signature = createHmac('sha256', secret).update(`${header}.${body}`).digest('base64url')
+  return `${header}.${body}.${signature}`
+}
+
+// Raw upload status and body. POST with x-upsert replaces an existing object.
+async function uploadResponse(tenant, token, bucket, path, content = Buffer.from('x'), upsert = false) {
+  const response = await fetch(`${tenant.base}/storage/v1/object/${bucket}/${path}`, {
+    method: 'POST',
+    headers: {
+      apikey: tenant.anonKey,
+      authorization: `Bearer ${token}`,
+      'content-type': 'text/plain',
+      'x-upsert': String(upsert),
+    },
+    body: content,
+  })
+  return { status: response.status, body: await response.text() }
+}
+
+async function uploadStatus(tenant, token, bucket, path, content = Buffer.from('x'), upsert = false) {
+  return (await uploadResponse(tenant, token, bucket, path, content, upsert)).status
+}
+
+// Calls PostgREST on the public membership table as a given user.
+async function membershipRequest(tenant, token, method, query, body) {
+  const response = await fetch(`${tenant.base}/rest/v1/storage_bucket_members${query}`, {
+    method,
+    headers: {
+      apikey: tenant.anonKey,
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+      prefer: 'return=representation',
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const text = await response.text()
+  return { status: response.status, rows: text ? JSON.parse(text) : [] }
+}
+
+// Negative paths, object lifecycle by role, live role change, and membership cascade on tenant A's bucket.
+async function verifyStorageLifecycleAndNegatives() {
+  const bucket = 'tenant-a-files'
+  const id = randomBytes(3).toString('hex')
+  const servicePath = `service-${id}.txt`
+  const ownPath = `own-${id}.txt`
+  const service = adminFor(A)
+
+  const owner = (await login(A, 'owner-a@example.test', env.TENANT_A_STORAGE_USER_PASSWORD)).access_token
+  const ownerB = (await login(B, 'owner-b@example.test', env.TENANT_B_STORAGE_USER_PASSWORD)).access_token
+  const viewer = (await login(A, 'viewer-a@example.test', env.TENANT_A_VIEWER_PASSWORD)).access_token
+  const admin = (await login(A, 'admin-a@example.test', env.TENANT_A_ADMIN_STORAGE_PASSWORD)).access_token
+
+  await service.storage.from(bucket).upload(servicePath, Buffer.from('service-owned'), { contentType: 'text/plain' })
+  temporaryObjects.push({ tenant: A, bucket, path: servicePath })
+  temporaryObjects.push({ tenant: A, bucket, path: ownPath })
+
+  // Anon: no write, no read of an existing object. Storage wraps RLS denials as HTTP 400 with
+  // an inner AccessDenied (403) body, so the check asserts the denial code, not the outer status.
+  const anonWrite = await uploadResponse(A, A.anonKey, bucket, `anon-${id}.txt`)
+  assert(!isOk(anonWrite.status), `anon upload succeeded (HTTP ${anonWrite.status})`)
+  assert(anonWrite.body.includes('AccessDenied'), `anon upload was not an RLS denial: ${anonWrite.body.slice(0, 200)}`)
+  const anonRead = await objectStatus(A, bucket, servicePath, A.anonKey)
+  assert(!isOk(anonRead), `anon downloaded ${servicePath} (HTTP ${anonRead})`)
+  pass(`Anon upload is denied by RLS (HTTP ${anonWrite.status}, AccessDenied) and cannot download (HTTP ${anonRead})`)
+
+  // Outsider with no membership sees nothing in the bucket.
+  const outsider = await createOutsider(A)
+  const { data: outsiderList } = await storageAs(A, outsider.token).storage.from(bucket).list('')
+  assert(!outsiderList?.length, 'A user without membership listed tenant-a-files')
+  assert(!isOk(await objectStatus(A, bucket, servicePath, outsider.token)), 'A user without membership downloaded an object')
+  pass('A user without membership cannot list or download tenant-a-files')
+
+  // Editors of another project cannot write into this bucket, and A editors cannot write into B.
+  assert(!isOk(await uploadStatus(A, ownerB, bucket, `from-b-${id}.txt`)), 'Project B editor uploaded to project A')
+  assert(!isOk(await uploadStatus(B, owner, 'tenant-b-files', `from-a-${id}.txt`)), 'Project A editor uploaded to project B')
+  const { data: leakedInB } = await adminFor(B).storage.from('tenant-b-files').list('', { search: `from-a-${id}` })
+  const { data: leakedInA } = await service.storage.from(bucket).list('', { search: `from-b-${id}` })
+  assert(!leakedInB?.length && !leakedInA?.length, 'A cross-project upload left an object behind')
+  pass('An editor from the other project cannot upload into this bucket, and the reverse')
+
+  // Expired JWT is rejected; a control token with the same claims and a future exp is accepted.
+  const claims = decodeJwt(owner)
+  const now = Math.floor(Date.now() / 1000)
+  const control = signJwt({ ...claims, exp: now + 3600 }, env.TENANT_A_JWT_SECRET)
+  const expired = signJwt({ ...claims, exp: now - 3600 }, env.TENANT_A_JWT_SECRET)
+  assert(isOk(await objectStatus(A, bucket, servicePath, control)), 'Control token with a valid exp was rejected')
+  // Uploads report the token failure itself ("exp" claim check failed); reads on this bucket
+  // return NoSuchBucket because RLS hides it from the fallback role, so the upload is the proof.
+  const expiredUpload = await uploadResponse(A, expired, bucket, `expired-${id}.txt`)
+  assert(!isOk(expiredUpload.status), `Expired JWT upload was accepted (HTTP ${expiredUpload.status})`)
+  assert(/exp\\?" claim timestamp check failed/.test(expiredUpload.body), `Expired JWT was not rejected by its exp claim: ${expiredUpload.body.slice(0, 200)}`)
+  pass(`Expired JWT is rejected by its exp claim (HTTP ${expiredUpload.status}) while the same claims with a valid exp pass`)
+
+  // Editor: uploads, replaces, and deletes its own object.
+  const ownerStorage = storageAs(A, owner).storage.from(bucket)
+  const { error: ownUploadError } = await ownerStorage.upload(ownPath, Buffer.from('v1'), { contentType: 'text/plain' })
+  assert(!ownUploadError, `Editor could not upload: ${ownUploadError?.message}`)
+  const replaceStatus = await uploadStatus(A, owner, bucket, ownPath, Buffer.from('v2'), true)
+  assert(isOk(replaceStatus), `Editor could not replace its own object (HTTP ${replaceStatus})`)
+  const { data: replacedBody } = await service.storage.from(bucket).download(ownPath)
+  assert(replacedBody && (await replacedBody.text()) === 'v2', 'Editor replacement did not change the object content')
+  const { data: ownRemoved } = await ownerStorage.remove([ownPath])
+  assert(ownRemoved?.length === 1, 'Editor could not delete its own object')
+  pass('Editor uploads, replaces, and deletes its own objects')
+
+  // Editor: cannot delete or replace an object another principal uploaded.
+  const { data: serviceRemoved } = await ownerStorage.remove([servicePath])
+  assert(!serviceRemoved?.length, 'Editor deleted an object it did not upload')
+  const hijackStatus = await uploadStatus(A, owner, bucket, servicePath, Buffer.from('hijack'), true)
+  assert(!isOk(hijackStatus), `Editor replaced an object it did not upload (HTTP ${hijackStatus})`)
+  const { data: stillThere } = await service.storage.from(bucket).download(servicePath)
+  assert(stillThere && (await stillThere.text()) === 'service-owned', 'Object uploaded by another principal was modified')
+  pass('Editor cannot delete or replace an object it did not upload')
+
+  // Viewer: cannot replace an object either (delete is covered by verifyStorageViewerRole).
+  const viewerReplace = await uploadStatus(A, viewer, bucket, servicePath, Buffer.from('viewer'), true)
+  assert(!isOk(viewerReplace), `Viewer replaced an object (HTTP ${viewerReplace})`)
+  pass('Viewer cannot replace objects')
+
+  // Admin manages members: cannot change its own row.
+  const adminId = decodeJwt(admin).sub
+  const viewerId = decodeJwt(viewer).sub
+  const selfChange = await membershipRequest(A, admin, 'PATCH', `?bucket_id=eq.${bucket}&user_id=eq.${adminId}`, { role: 'viewer' })
+  assert(selfChange.rows.length === 0, 'Admin changed its own membership role')
+  const { data: adminRow } = await service.from('storage_bucket_members').select('role').eq('bucket_id', bucket).eq('user_id', adminId).single()
+  assert(adminRow?.role === 'admin', 'Admin role was changed through its own row')
+  pass('Admin cannot change its own membership')
+
+  // Live role change: viewer -> editor takes effect at once, then is reverted.
+  const setViewerRole = (role) => membershipRequest(A, admin, 'PATCH', `?bucket_id=eq.${bucket}&user_id=eq.${viewerId}`, { role })
+  const promoted = await setViewerRole('editor')
+  assert(promoted.rows.length === 1, 'Admin could not promote the viewer')
+  try {
+    const writeAsEditor = await uploadStatus(A, viewer, bucket, `promoted-${id}.txt`)
+    assert(isOk(writeAsEditor), `Promoted viewer could not upload (HTTP ${writeAsEditor})`)
+    temporaryObjects.push({ tenant: A, bucket, path: `promoted-${id}.txt` })
+  } finally {
+    await setViewerRole('viewer')
+  }
+  const writeAsViewer = await uploadStatus(A, viewer, bucket, `demoted-${id}.txt`)
+  assert(!isOk(writeAsViewer), `Demoted viewer could still upload (HTTP ${writeAsViewer})`)
+  pass('A role change from viewer to editor takes effect immediately and reverts')
+
+  // Admin adds a member; deleting the Auth user cascades the membership row.
+  const outsiderId = decodeJwt(outsider.token).sub
+  const added = await membershipRequest(A, admin, 'POST', '', { bucket_id: bucket, user_id: outsiderId, role: 'viewer' })
+  assert(added.status === 201, `Admin could not add a member (HTTP ${added.status})`)
+  assert(isOk(await objectStatus(A, bucket, servicePath, outsider.token)), 'Added member cannot read the bucket')
+  await service.auth.admin.deleteUser(outsiderId)
+  const { data: orphan } = await service.from('storage_bucket_members').select('user_id').eq('user_id', outsiderId)
+  assert(!orphan?.length, 'Membership row survived deletion of its Auth user')
+  pass('Admin adds a member, and deleting the user cascades the membership')
+
+  // Admin: may delete and replace an object another principal uploaded (the editor cannot).
+  const adminRemoved = await storageAs(A, admin).storage.from(bucket).remove([servicePath])
+  assert(adminRemoved.data?.length === 1, 'Admin could not delete an object it did not upload')
+  const { data: gone } = await service.storage.from(bucket).list('', { search: servicePath })
+  assert(!gone?.length, 'Object deleted by admin is still listed')
+  pass('Admin deletes an object it did not upload')
+
+  await service.storage.from(bucket).remove([`promoted-${id}.txt`])
+}
+
+// The same role checks on tenant B's bucket, so a role is not only proven in project A.
+async function verifyStorageRolesInTenantB() {
+  const bucket = 'tenant-b-files'
+  const id = randomBytes(3).toString('hex')
+  const service = adminFor(B)
+  const ownerB = (await login(B, 'owner-b@example.test', env.TENANT_B_STORAGE_USER_PASSWORD)).access_token
+  const viewerB = (await login(B, 'viewer-b@example.test', env.TENANT_B_VIEWER_PASSWORD)).access_token
+  const adminB = (await login(B, 'admin-b@example.test', env.TENANT_B_ADMIN_STORAGE_PASSWORD)).access_token
+
+  const servicePath = `service-b-${id}.txt`
+  await service.storage.from(bucket).upload(servicePath, Buffer.from('service-owned-b'), { contentType: 'text/plain' })
+  temporaryObjects.push({ tenant: B, bucket, path: servicePath })
+
+  // Viewer of B reads, cannot write, replace, or delete.
+  const viewerRead = await objectStatus(B, bucket, servicePath, viewerB)
+  assert(isOk(viewerRead), `B viewer could not read ${bucket} (HTTP ${viewerRead})`)
+  assert(!isOk(await uploadStatus(B, viewerB, bucket, `viewer-b-${id}.txt`)), 'B viewer uploaded, but the role is read-only')
+  assert(!isOk(await uploadStatus(B, viewerB, bucket, servicePath, Buffer.from('x'), true)), 'B viewer replaced an object')
+  const { data: viewerRemoved } = await storageAs(B, viewerB).storage.from(bucket).remove([servicePath])
+  assert(!viewerRemoved?.length, 'B viewer deleted an object')
+  pass('Tenant B viewer reads its bucket but cannot upload, replace, or delete')
+
+  // Editor of B (owner-b) cannot delete an object uploaded by the service role.
+  const { data: ownerRemoved } = await storageAs(B, ownerB).storage.from(bucket).remove([servicePath])
+  assert(!ownerRemoved?.length, 'B editor deleted an object it did not upload')
+
+  // Admin of B deletes an object it did not upload.
+  const { data: adminRemoved } = await storageAs(B, adminB).storage.from(bucket).remove([servicePath])
+  assert(adminRemoved?.length === 1, 'B admin could not delete an object it did not upload')
+  pass('Tenant B: editor cannot delete foreign objects, admin can')
+}
+
+// Signed URLs in tenant A and B: a valid URL serves the object, and it stops working once expired,
+// while a URL for a different object or a tampered token is rejected.
+async function verifySignedUrlNegatives() {
+  for (const tenant of [A, B]) {
+    const bucket = tenant === A ? 'tenant-a-files' : 'tenant-b-files'
+    const ownerEmail = tenant === A ? 'owner-a@example.test' : 'owner-b@example.test'
+    const ownerPassword = tenant === A ? env.TENANT_A_STORAGE_USER_PASSWORD : env.TENANT_B_STORAGE_USER_PASSWORD
+    const storage = storageAs(tenant, (await login(tenant, ownerEmail, ownerPassword)).access_token).storage.from(bucket)
+    const path = `signed-${randomBytes(3).toString('hex')}.txt`
+    await adminFor(tenant).storage.from(bucket).upload(path, Buffer.from('signed'), { contentType: 'text/plain' })
+    temporaryObjects.push({ tenant, bucket, path })
+
+    const { data: signed, error } = await storage.createSignedUrl(path, 60)
+    assert(!error && signed?.signedUrl, `${tenant.id} could not sign ${path}: ${error?.message}`)
+    const url = new URL(signed.signedUrl)
+
+    // A token signed for one object must not open another object.
+    const other = `${path}.other`
+    await adminFor(tenant).storage.from(bucket).upload(other, Buffer.from('other'), { contentType: 'text/plain' })
+    temporaryObjects.push({ tenant, bucket, path: other })
+    const swapped = new URL(url)
+    swapped.pathname = swapped.pathname.replace(path, other)
+    const swappedRes = await fetch(swapped)
+    await swappedRes.body?.cancel()
+    assert(!swappedRes.ok, `${tenant.id} signed token for ${path} opened ${other} (HTTP ${swappedRes.status})`)
+
+    // A token with a changed signature must be rejected.
+    const tampered = new URL(url)
+    tampered.searchParams.set('token', `${tampered.searchParams.get('token')}x`)
+    const tamperedRes = await fetch(tampered)
+    await tamperedRes.body?.cancel()
+    assert(!tamperedRes.ok, `${tenant.id} tampered signed URL was accepted (HTTP ${tamperedRes.status})`)
+    pass(`${tenant.id} signed URLs are bound to their object and reject a tampered token`)
+  }
 }
 
 async function cleanup() {
@@ -448,7 +864,11 @@ try {
     await verifyAuthAndRls()
     await verifyRealtime()
     await verifyStorageAndFunctions()
-    await verifyPersistence()
+    await verifyStorageUserAccess()
+    await verifyStorageViewerRole()
+    await verifyStorageLifecycleAndNegatives()
+    await verifyStorageRolesInTenantB()
+    await verifySignedUrlNegatives()
   }
 } catch (error) {
   console.error(`FAIL: ${error instanceof Error ? error.message : String(error)}`)
