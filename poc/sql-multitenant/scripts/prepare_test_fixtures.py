@@ -90,6 +90,13 @@ def main() -> int:
                 user="supabase_admin",
             )
             apply_sql(service, database, SQL)
+            # Users created before Projects had their own login must not keep write access.
+            apply_sql(
+                service,
+                database,
+                "UPDATE auth.users SET role = 'viewer' WHERE role = 'authenticated';",
+                user="supabase_admin",
+            )
             print(f"PASS: project, owner-scoped RLS, and Realtime fixtures installed in {database}")
         return 0
     except Exception as error:

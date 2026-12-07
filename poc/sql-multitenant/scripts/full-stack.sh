@@ -77,6 +77,7 @@ case "${1:-help}" in
     POC_STACK=full python3 scripts/ensure_bucket.py
     apply_identity_sql
     compose up -d --wait auth-identity token-exchange auth-a auth-b rest-a rest-b storage meta-a meta-b functions-a functions-b studio-a studio-b api-gw test-client
+    compose up -d --wait --no-deps --force-recreate api-gw
     apply_identity_sql # auth.users exists now; grant the Token Exchange its status columns
     POC_STACK=full python3 scripts/register_tenants.py --repeat
     POC_STACK=full python3 scripts/register_storage_tenants.py --repeat

@@ -45,6 +45,7 @@ function project(suffix) {
     authService: `auth-${suffix.toLowerCase()}`,
     marker: suffix === 'A' ? 'PROJECT_A_ONLY' : 'PROJECT_B_ONLY',
     label: suffix,
+    authAdminPort: env[`AUTH_${suffix}_ADMIN_PORT`] ?? (suffix === 'A' ? '18031' : '18032'),
   }
 }
 
@@ -231,13 +232,9 @@ function internalAuth(tenant, path, headers = []) {
   return JSON.parse(execFileSync('docker', args, { cwd: projectDir, encoding: 'utf8' }))
 }
 
-async function verifyProjectLoginClosed() {
+async function verifyProjectAdminPathsClosed() {
   for (const tenant of [A, B]) {
-    for (const path of [
-      '/auth/v1/signup',
-      '/auth/v1/token?grant_type=password',
-      '/auth/v1/health',
-    ]) {
+    for (const path of ['/auth/v1/signup', '/auth/v1/admin/users', '/auth/v1/health']) {
       const response = await fetch(`${tenant.base}${path}`, {
         method: 'POST',
         headers: { apikey: tenant.anonKey },
@@ -257,7 +254,139 @@ async function verifyProjectLoginClosed() {
     assert(Array.isArray(admin.users), `${tenant.id} internal admin API did not answer`)
   }
   pass(
-    'Project signup is disabled, /auth/v1 returns 404 on Project hosts, and internal GoTrue admin still works'
+    'Project signup is disabled, signup/admin/health return 404 on Project hosts, and internal GoTrue admin still works'
+  )
+}
+
+function authAdmin(tenant, method, path, payload) {
+  return responseJson(`http://127.0.0.1:${tenant.authAdminPort}${path}`, {
+    method,
+    headers: { authorization: `Bearer ${tenant.serviceKey}`, 'content-type': 'application/json' },
+    body: payload ? JSON.stringify(payload) : undefined,
+  })
+}
+
+const testUsers = []
+async function createUser(tenant, { email = `user-${randomUUID()}@example.test`, role } = {}) {
+  const password = randomBytes(12).toString('hex')
+  const { response, body } = await authAdmin(tenant, 'POST', '/admin/users', {
+    email,
+    password,
+    role,
+    email_confirm: true,
+  })
+  assert(response.ok, `${tenant.id} admin could not create a User (status ${response.status})`)
+  testUsers.push({ tenant, id: body.id })
+  return { id: body.id, email, password }
+}
+
+const claimsOf = (token) => JSON.parse(Buffer.from(token.split('.')[1], 'base64url'))
+
+async function signIn(tenant, { email, password }) {
+  const client = clientFor(tenant)
+  const { data, error } = await client.auth.signInWithPassword({ email, password })
+  assert(!error, `${tenant.id} password sign-in failed: ${error?.message}`)
+  return { client, session: data.session, claims: claimsOf(data.session.access_token) }
+}
+
+async function verifyProjectLogin() {
+  // The Role given at creation reaches the token; without one the User is a viewer.
+  for (const tenant of [A, B]) {
+    for (const [given, expected] of [
+      ['editor', 'editor'],
+      ['viewer', 'viewer'],
+      [undefined, 'viewer'],
+    ]) {
+      const user = await createUser(tenant, { role: given })
+      const { client, session, claims } = await signIn(tenant, user)
+      assert(
+        claims.role === expected && claims.sub === user.id,
+        `${tenant.id} User created with role ${given} got a token with role ${claims.role}`
+      )
+      assert(
+        claims.exp - claims.iat === 300,
+        `${tenant.id} token lasts ${claims.exp - claims.iat}s`
+      )
+      assert(session.refresh_token, `${tenant.id} sign-in returned no refresh token`)
+
+      const current = await client.auth.getUser()
+      assert(
+        !current.error && current.data.user.id === user.id,
+        `${tenant.id} current-user failed: ${current.error?.message}`
+      )
+
+      const updateSelf = (payload) =>
+        responseJson(`${tenant.base}/auth/v1/user`, {
+          method: 'PUT',
+          headers: {
+            apikey: tenant.anonKey,
+            authorization: `Bearer ${session.access_token}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(payload),
+        })
+      const wanted = expected === 'viewer' ? 'editor' : 'viewer'
+      const roleUpdate = await updateSelf({ role: wanted })
+      assert(
+        roleUpdate.response.status === 200,
+        `${tenant.id} self-update answered ${roleUpdate.response.status}`
+      )
+      const metadataUpdate = await updateSelf({ app_metadata: { role: wanted } })
+      assert(
+        [200, 403].includes(metadataUpdate.response.status),
+        `${tenant.id} app_metadata self-update answered ${metadataUpdate.response.status}`
+      )
+      const refreshed = await client.auth.refreshSession()
+      assert(!refreshed.error, `${tenant.id} refresh failed: ${refreshed.error?.message}`)
+      assert(
+        claimsOf(refreshed.data.session.access_token).role === expected,
+        `${tenant.id} a User changed their own Role`
+      )
+
+      const { error: signOutError } = await client.auth.signOut()
+      assert(!signOutError, `${tenant.id} sign-out failed: ${signOutError?.message}`)
+      const after = await clientFor(tenant).auth.refreshSession({
+        refresh_token: refreshed.data.session.refresh_token,
+      })
+      assert(
+        after.error?.status === 400,
+        `${tenant.id} refresh after sign-out was not refused: ${after.error?.status ?? 'accepted'}`
+      )
+    }
+  }
+
+  // The same email is two Users with separate passwords.
+  const email = `user-${randomUUID()}@example.test`
+  const inA = await createUser(A, { email })
+  const inB = await createUser(B, { email })
+  assert(inA.id !== inB.id, 'the same email got one User ID in both Projects')
+  for (const [tenant, own, foreign] of [
+    [A, inA, inB],
+    [B, inB, inA],
+  ]) {
+    await signIn(tenant, own)
+    const { error } = await clientFor(tenant).auth.signInWithPassword({
+      email,
+      password: foreign.password,
+    })
+    assert(error?.status === 400, `${tenant.id} did not refuse the other Project's password`)
+  }
+
+  const legacy = await createUser(A, { role: 'authenticated' })
+  const before = await signIn(A, legacy)
+  assert(before.claims.role === 'authenticated', 'the legacy user was not created as authenticated')
+  execFileSync('python3', ['scripts/prepare_test_fixtures.py'], {
+    cwd: projectDir,
+    env: { ...process.env, POC_STACK: 'full' },
+    stdio: 'pipe',
+  })
+  const converted = await signIn(A, legacy)
+  assert(
+    converted.claims.role === 'viewer' && converted.claims.sub === legacy.id,
+    `an authenticated user was not converted to viewer (role ${converted.claims.role})`
+  )
+  pass(
+    'Project login: Role in the token (default viewer, not self-editable), 5-minute tokens, same email is two Users, setup converts authenticated to viewer'
   )
 }
 
@@ -821,7 +950,6 @@ const restoreRoleConstraint = ({ warn = false } = {}) => {
 
 async function verifyExchangeHardening() {
   restoreRoleConstraint({ warn: true })
-  const claimsOf = (token) => JSON.parse(Buffer.from(token.split('.')[1], 'base64url'))
 
   // Membership changes apply on the next exchange, for a session issued before the change.
   const member = await createStranger()
@@ -1258,6 +1386,10 @@ async function verifyPersistence() {
 }
 
 async function cleanup() {
+  for (const { tenant, id } of testUsers) {
+    const deleted = await authAdmin(tenant, 'DELETE', `/admin/users/${id}`).catch(() => null)
+    if (!deleted?.response.ok) console.warn(`WARN: ${tenant.id} test User ${id} was not deleted`)
+  }
   for (const id of strangers) {
     await fetch(`http://127.0.0.1:${env.IDENTITY_ADMIN_PORT ?? '18030'}/admin/users/${id}`, {
       method: 'DELETE',
@@ -1306,7 +1438,8 @@ try {
     await verifyPersistence()
   } else {
     await assertIdentityRows()
-    await verifyProjectLoginClosed()
+    await verifyProjectAdminPathsClosed()
+    await verifyProjectLogin()
     await verifyAuthAndRls()
     await verifyViewerAndEditor()
     await verifyViewerStorage()
