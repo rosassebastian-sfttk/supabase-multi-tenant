@@ -390,6 +390,169 @@ async function verifyProjectLogin() {
   )
 }
 
+const getAs = (tenant, path, token) =>
+  responseJson(`${tenant.base}${path}`, {
+    headers: { apikey: tenant.anonKey, authorization: `Bearer ${token}` },
+  })
+
+const joinRealtime = async (tenant, token) => {
+  const client = clientWithToken(tenant, token)
+  // Without this the join can leave before the token resolves and carry only the anon key.
+  await client.realtime.setAuth(token)
+  const channel = client.channel(`isolation-${randomUUID()}`)
+  channels.push(channel)
+  return subscribe(channel, tenant.id)
+}
+
+async function verifyProjectIsolation() {
+  const bucket = `poc-isolation-${randomBytes(5).toString('hex')}`
+  const path = 'own.txt'
+  const sessions = new Map()
+  for (const tenant of [A, B]) {
+    sessions.set(
+      tenant,
+      (await signIn(tenant, await createUser(tenant, { role: 'editor' }))).session
+    )
+    await ensureBucket(adminFor(tenant), bucket, false)
+    temporaryBuckets.push({ tenant, name: bucket })
+    // Each User uploads their own object, under the same name in both Projects.
+    const own = clientWithToken(tenant, sessions.get(tenant).access_token)
+    await upload(own, tenant, bucket, path, tenant.marker)
+    temporaryObjects.push({ tenant, bucket, path })
+  }
+
+  const query = 'query { tenant_probeCollection(first: 5) { edges { node { marker } } } }'
+  for (const [tenant, other] of [
+    [A, B],
+    [B, A],
+  ]) {
+    const { access_token: token, refresh_token } = sessions.get(tenant)
+
+    for (const [service, call, refused] of [
+      ['Auth', (t) => getAs(t, '/auth/v1/user', token), [401, 403]],
+      ['REST', (t) => getAs(t, '/rest/v1/tenant_probe?select=marker', token), [401]],
+      ['GraphQL', (t) => graphql(t, token, query), [401]],
+      ['Edge Functions', (t) => getAs(t, '/functions/v1/tenant-probe', token), [401]],
+    ]) {
+      const own = await call(tenant)
+      assert(
+        own.response.status === 200 && !own.body?.errors,
+        `${tenant.id} ${service} refused its own token (status ${own.response.status})`
+      )
+      const crossed = await call(other)
+      assert(
+        refused.includes(crossed.response.status),
+        `${other.id} ${service} did not refuse a ${tenant.id} token (status ${crossed.response.status})`
+      )
+    }
+
+    const stored = await readObject(clientWithToken(tenant, token), tenant, bucket, path)
+    assert(stored.toString() === tenant.marker, `${tenant.id} Storage returned the wrong object`)
+    const crossedObject = await getAs(other, `/storage/v1/object/${bucket}/${path}`, token)
+    assert(
+      !crossedObject.response.ok,
+      `${other.id} Storage served an object to a ${tenant.id} token`
+    )
+    assert(
+      (await getAs(tenant, '/storage/v1/bucket', token)).response.ok,
+      `${tenant.id} Storage refused its own token`
+    )
+    const crossedList = await getAs(other, '/storage/v1/bucket', token)
+    assert(
+      !crossedList.response.ok && /signature/i.test(JSON.stringify(crossedList.body)),
+      `${other.id} Storage did not reject a ${tenant.id} token (status ${crossedList.response.status})`
+    )
+
+    await joinRealtime(tenant, token)
+    const joined = await joinRealtime(other, token).then(
+      () => 'SUBSCRIBED',
+      (error) => error.message
+    )
+    assert(
+      joined.includes('CHANNEL_ERROR'),
+      `${other.id} Realtime did not refuse a ${tenant.id} token: ${joined}`
+    )
+
+    const crossedRefresh = await clientFor(other).auth.refreshSession({ refresh_token })
+    assert(
+      crossedRefresh.error?.status === 400,
+      `${other.id} did not refuse a ${tenant.id} refresh token`
+    )
+    const refreshed = await clientFor(tenant).auth.refreshSession({ refresh_token })
+    assert(!refreshed.error, `${tenant.id} refused its own refresh token`)
+
+    for (const [target, expected] of [
+      [tenant, 200],
+      [other, 401],
+    ]) {
+      // Sent as a client would: the same key in both headers.
+      const { response } = await responseJson(`${target.base}/rest/v1/tenant_probe?select=marker`, {
+        headers: { apikey: tenant.anonKey, authorization: `Bearer ${tenant.anonKey}` },
+      })
+      assert(
+        response.status === expected,
+        `${target.id} REST answered ${response.status} to the ${tenant.id} anon key`
+      )
+    }
+
+    const now = Math.floor(Date.now() / 1000)
+    for (const [exp, expected] of [
+      [now + 300, [200]],
+      [now - 60, [401, 403]],
+    ]) {
+      const signed = signHs256(tenant.jwtSecret, { ...claimsOf(token), iat: exp - 300, exp })
+      for (const url of ['/rest/v1/tenant_probe?select=marker', '/auth/v1/user']) {
+        const { response } = await getAs(tenant, url, signed)
+        assert(
+          expected.includes(response.status),
+          `${tenant.id} ${url} answered ${response.status} to a token with exp ${exp - now}s`
+        )
+      }
+    }
+  }
+  pass(
+    "A and B refuse each other's access tokens (Auth, REST, GraphQL, Storage, Realtime, Edge Functions), refresh tokens and anon keys; REST and Auth refuse expired tokens"
+  )
+}
+
+async function verifyAccessChanges() {
+  for (const tenant of [A, B]) {
+    const user = await createUser(tenant, { role: 'viewer' })
+    const doomed = await createUser(tenant)
+    const { client } = await signIn(tenant, user)
+    const { client: doomedClient } = await signIn(tenant, doomed)
+    const change = async (method, id, payload) => {
+      const { response } = await authAdmin(tenant, method, `/admin/users/${id}`, payload)
+      assert(response.ok, `${tenant.id} admin ${method} failed (status ${response.status})`)
+    }
+
+    for (const role of ['editor', 'viewer']) {
+      await change('PUT', user.id, { role })
+      const { data, error } = await client.auth.refreshSession()
+      assert(!error, `${tenant.id} refresh failed: ${error?.message}`)
+      assert(
+        claimsOf(data.session.access_token).role === role,
+        `${tenant.id} refresh did not return the new Role ${role}`
+      )
+    }
+
+    await change('PUT', user.id, { ban_duration: '1h' })
+    const banned = await client.auth.refreshSession()
+    assert(banned.error?.status === 400, `${tenant.id} a banned User could refresh`)
+
+    const before = await doomedClient.auth.refreshSession()
+    assert(!before.error, `${tenant.id} refresh before deletion failed: ${before.error?.message}`)
+    await change('DELETE', doomed.id)
+    testUsers.splice(
+      testUsers.findIndex((entry) => entry.id === doomed.id),
+      1
+    )
+    const deleted = await doomedClient.auth.refreshSession()
+    assert(deleted.error?.status === 400, `${tenant.id} a deleted User could refresh`)
+  }
+  pass('A Role change applies at the next refresh, and banned or deleted Users cannot refresh')
+}
+
 async function verifyAuthAndRls() {
   const a = memberFor(A, randomUUID())
   const b = memberFor(B, randomUUID())
@@ -1440,6 +1603,8 @@ try {
     await assertIdentityRows()
     await verifyProjectAdminPathsClosed()
     await verifyProjectLogin()
+    await verifyProjectIsolation()
+    await verifyAccessChanges()
     await verifyAuthAndRls()
     await verifyViewerAndEditor()
     await verifyViewerStorage()
