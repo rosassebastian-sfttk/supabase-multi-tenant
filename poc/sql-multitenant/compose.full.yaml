@@ -5,11 +5,11 @@ services:
     environment:
       POSTGRES_USER: supabase_admin
       POSTGRES_DB: ${TENANT_A_DB_NAME:-postgres}
-      PGPORT: "5432"
-      POSTGRES_PORT: "5432"
+      PGPORT: '5432'
+      POSTGRES_PORT: '5432'
       PGPASSWORD: ${TENANT_A_ADMIN_PASSWORD:?Generate .env.dev first}
       PGDATABASE: ${TENANT_A_DB_NAME:-postgres}
-      JWT_EXP: "3600"
+      JWT_EXP: '3600'
     volumes:
       - ./init/00-bootstrap-supabase-roles.sh:/docker-entrypoint-initdb.d/00-bootstrap-supabase-roles.sh:ro
       - ./init/full-stack-project-a.sh:/docker-entrypoint-initdb.d/10-project-a.sh:ro
@@ -37,11 +37,11 @@ services:
     environment:
       POSTGRES_USER: supabase_admin
       POSTGRES_DB: ${TENANT_B_DB_NAME:-postgres}
-      PGPORT: "5432"
-      POSTGRES_PORT: "5432"
+      PGPORT: '5432'
+      POSTGRES_PORT: '5432'
       PGPASSWORD: ${TENANT_B_ADMIN_PASSWORD:?Generate .env.dev first}
       PGDATABASE: ${TENANT_B_DB_NAME:-postgres}
-      JWT_EXP: "3600"
+      JWT_EXP: '3600'
     volumes:
       - ./init/00-bootstrap-supabase-roles.sh:/docker-entrypoint-initdb.d/00-bootstrap-supabase-roles.sh:ro
       - ./init/full-stack-project-b.sh:/docker-entrypoint-initdb.d/10-project-b.sh:ro
@@ -68,7 +68,7 @@ services:
   supavisor:
     environment:
       DATABASE_URL: ecto://postgres:${SUPAVISOR_META_DB_PASSWORD}@metadata-db:5432/${SUPAVISOR_META_DB_NAME:-supavisor_meta}
-      CLUSTER_POSTGRES: "false"
+      CLUSTER_POSTGRES: 'false'
       REGION: local
       ERL_AFLAGS: -proto_dist inet_tcp
 
@@ -84,14 +84,14 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${CONTROL_DB_PASSWORD:?Missing CONTROL_DB_PASSWORD}
       POSTGRES_DB: postgres
-      PGPORT: "5432"
+      PGPORT: '5432'
       TOKEN_EXCHANGE_DB_PASSWORD: ${TOKEN_EXCHANGE_DB_PASSWORD:?Run scripts/full-stack.sh env}
       IDENTITY_DB_PASSWORD: ${IDENTITY_DB_PASSWORD:?Run scripts/full-stack.sh env}
     volumes:
       - control-data:/var/lib/postgresql/data
       - ./init/full-stack-control.sql:/docker-entrypoint-initdb.d/10-full-stack-control.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d postgres']
       interval: 5s
       timeout: 5s
       retries: 20
@@ -105,16 +105,16 @@ services:
       RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?Missing RUSTFS_ACCESS_KEY}
       RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?Missing RUSTFS_SECRET_KEY}
       RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
-      RUSTFS_CORS_ALLOWED_ORIGINS: "*"
-      RUSTFS_CONSOLE_CORS_ALLOWED_ORIGINS: "*"
+      RUSTFS_CORS_ALLOWED_ORIGINS: '*'
+      RUSTFS_CONSOLE_CORS_ALLOWED_ORIGINS: '*'
     security_opt:
       - no-new-privileges:true
     ports:
-      - "127.0.0.1:${RUSTFS_API_PORT:-29000}:9000"
+      - '127.0.0.1:${RUSTFS_API_PORT:-29000}:9000'
     volumes:
       - rustfs-data:/data
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health"]
+      test: ['CMD', 'curl', '-fsS', 'http://127.0.0.1:9000/health']
       interval: 5s
       timeout: 5s
       retries: 20
@@ -125,13 +125,13 @@ services:
     image: ${IMGPROXY_IMAGE:?Generate .env.dev first}
     restart: unless-stopped
     environment:
-      IMGPROXY_BIND: ":5001"
+      IMGPROXY_BIND: ':5001'
       IMGPROXY_LOCAL_FILESYSTEM_ROOT: /
-      IMGPROXY_USE_ETAG: "true"
-      IMGPROXY_AUTO_WEBP: "false"
-      IMGPROXY_MAX_SRC_RESOLUTION: "16.8"
+      IMGPROXY_USE_ETAG: 'true'
+      IMGPROXY_AUTO_WEBP: 'false'
+      IMGPROXY_MAX_SRC_RESOLUTION: '16.8'
     healthcheck:
-      test: ["CMD", "imgproxy", "health"]
+      test: ['CMD', 'imgproxy', 'health']
       interval: 5s
       timeout: 5s
       retries: 10
@@ -148,7 +148,7 @@ services:
       postgres-b:
         condition: service_healthy
     ports:
-      - "127.0.0.1:${REALTIME_ADMIN_PORT:-14001}:4000"
+      - '127.0.0.1:${REALTIME_ADMIN_PORT:-14001}:4000'
     environment:
       PORT: 4000
       DB_HOST: control-db
@@ -163,14 +163,14 @@ services:
       METRICS_JWT_SECRET: ${REALTIME_METRICS_JWT_SECRET}
       ERL_AFLAGS: -proto_dist inet_tcp
       GEN_RPC_SOCKET_IP: 127.0.0.1
-      CLUSTER_STRATEGIES: ""
-      RLIMIT_NOFILE: "10000"
+      CLUSTER_STRATEGIES: ''
+      RLIMIT_NOFILE: '10000'
       APP_NAME: realtime
-      SEED_SELF_HOST: "false"
-      RUN_JANITOR: "true"
-      DISABLE_HEALTHCHECK_LOGGING: "true"
+      SEED_SELF_HOST: 'false'
+      RUN_JANITOR: 'true'
+      DISABLE_HEALTHCHECK_LOGGING: 'true'
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:4000/healthcheck -o /dev/null"]
+      test: ['CMD-SHELL', 'curl -fsS http://127.0.0.1:4000/healthcheck -o /dev/null']
       interval: 10s
       timeout: 5s
       retries: 10
@@ -188,9 +188,9 @@ services:
       imgproxy:
         condition: service_healthy
     ports:
-      - "127.0.0.1:${STORAGE_ADMIN_PORT:-18001}:5001"
+      - '127.0.0.1:${STORAGE_ADMIN_PORT:-18001}:5001'
     environment:
-      MULTI_TENANT: "true"
+      MULTI_TENANT: 'true'
       MULTITENANT_DATABASE_URL: postgres://postgres:${CONTROL_DB_PASSWORD}@control-db:5432/postgres
       SERVER_ADMIN_API_KEYS: ${STORAGE_ADMIN_API_KEY}
       ANON_KEY: ${TENANT_A_ANON_KEY}
@@ -199,18 +199,18 @@ services:
       STORAGE_BACKEND: s3
       STORAGE_S3_BUCKET: ${RUSTFS_BUCKET}
       STORAGE_S3_ENDPOINT: http://rustfs:9000
-      STORAGE_S3_FORCE_PATH_STYLE: "true"
+      STORAGE_S3_FORCE_PATH_STYLE: 'true'
       STORAGE_S3_REGION: us-east-1
       AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY}
       AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY}
       REGION: local
       REQUEST_X_FORWARDED_HOST_REGEXP: ^(poc-a|poc-b)\.localhost(?::[0-9]+)?$
-      REQUEST_ALLOW_X_FORWARDED_PATH: "true"
-      ENABLE_IMAGE_TRANSFORMATION: "true"
+      REQUEST_ALLOW_X_FORWARDED_PATH: 'true'
+      ENABLE_IMAGE_TRANSFORMATION: 'true'
       IMGPROXY_URL: http://imgproxy:5001
       FILE_SIZE_LIMIT: 52428800
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:5000/status"]
+      test: ['CMD', 'wget', '--no-verbose', '--tries=1', '--spider', 'http://127.0.0.1:5000/status']
       interval: 5s
       timeout: 5s
       retries: 10
@@ -224,7 +224,7 @@ services:
       postgres-a:
         condition: service_healthy
     ports:
-      - "127.0.0.1:${AUTH_A_ADMIN_PORT:-18031}:9999"
+      - '127.0.0.1:${AUTH_A_ADMIN_PORT:-18031}:9999'
     environment:
       GOTRUE_API_HOST: 0.0.0.0
       GOTRUE_API_PORT: 9999
@@ -233,25 +233,25 @@ services:
       GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${TENANT_A_ADMIN_PASSWORD}@postgres-a:5432/${TENANT_A_DB_NAME:-postgres}
       GOTRUE_SITE_URL: http://poc-a.localhost:${API_GW_PORT}
       GOTRUE_URI_ALLOW_LIST: http://poc-a.localhost:${API_GW_PORT},http://localhost:18010
-      GOTRUE_DISABLE_SIGNUP: "true"
+      GOTRUE_DISABLE_SIGNUP: 'true'
       GOTRUE_JWT_ADMIN_ROLES: service_role
       GOTRUE_JWT_AUD: authenticated
       GOTRUE_JWT_DEFAULT_GROUP_NAME: viewer
-      GOTRUE_JWT_EXP: "300"
+      GOTRUE_JWT_EXP: '300'
       GOTRUE_JWT_SECRET: ${TENANT_A_JWT_SECRET}
       GOTRUE_JWT_ISSUER: http://poc-a.localhost:${API_GW_PORT}/auth/v1
-      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
-      GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: "false"
-      GOTRUE_MAILER_AUTOCONFIRM: "true"
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: 'true'
+      GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: 'false'
+      GOTRUE_MAILER_AUTOCONFIRM: 'true'
       GOTRUE_SMTP_ADMIN_EMAIL: admin@example.test
       GOTRUE_SMTP_HOST: localhost
-      GOTRUE_SMTP_PORT: "2500"
+      GOTRUE_SMTP_PORT: '2500'
       GOTRUE_SMTP_USER: local-test
       GOTRUE_SMTP_PASS: local-test
       GOTRUE_SMTP_SENDER_NAME: Local Test
       GOTRUE_LOG_LEVEL: info
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:9999/health"]
+      test: ['CMD', 'wget', '--no-verbose', '--tries=1', '--spider', 'http://127.0.0.1:9999/health']
       interval: 5s
       timeout: 5s
       retries: 10
@@ -264,7 +264,7 @@ services:
       postgres-b:
         condition: service_healthy
     ports:
-      - "127.0.0.1:${AUTH_B_ADMIN_PORT:-18032}:9999"
+      - '127.0.0.1:${AUTH_B_ADMIN_PORT:-18032}:9999'
     environment:
       GOTRUE_API_HOST: 0.0.0.0
       GOTRUE_API_PORT: 9999
@@ -273,25 +273,25 @@ services:
       GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${TENANT_B_ADMIN_PASSWORD}@postgres-b:5432/${TENANT_B_DB_NAME:-postgres}
       GOTRUE_SITE_URL: http://poc-b.localhost:${API_GW_PORT}
       GOTRUE_URI_ALLOW_LIST: http://poc-b.localhost:${API_GW_PORT},http://localhost:18020
-      GOTRUE_DISABLE_SIGNUP: "true"
+      GOTRUE_DISABLE_SIGNUP: 'true'
       GOTRUE_JWT_ADMIN_ROLES: service_role
       GOTRUE_JWT_AUD: authenticated
       GOTRUE_JWT_DEFAULT_GROUP_NAME: viewer
-      GOTRUE_JWT_EXP: "300"
+      GOTRUE_JWT_EXP: '300'
       GOTRUE_JWT_SECRET: ${TENANT_B_JWT_SECRET}
       GOTRUE_JWT_ISSUER: http://poc-b.localhost:${API_GW_PORT}/auth/v1
-      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
-      GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: "false"
-      GOTRUE_MAILER_AUTOCONFIRM: "true"
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: 'true'
+      GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: 'false'
+      GOTRUE_MAILER_AUTOCONFIRM: 'true'
       GOTRUE_SMTP_ADMIN_EMAIL: admin@example.test
       GOTRUE_SMTP_HOST: localhost
-      GOTRUE_SMTP_PORT: "2500"
+      GOTRUE_SMTP_PORT: '2500'
       GOTRUE_SMTP_USER: local-test
       GOTRUE_SMTP_PASS: local-test
       GOTRUE_SMTP_SENDER_NAME: Local Test
       GOTRUE_LOG_LEVEL: info
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:9999/health"]
+      test: ['CMD', 'wget', '--no-verbose', '--tries=1', '--spider', 'http://127.0.0.1:9999/health']
       interval: 5s
       timeout: 5s
       retries: 10
@@ -304,7 +304,7 @@ services:
       control-db:
         condition: service_healthy
     ports:
-      - "127.0.0.1:${IDENTITY_ADMIN_PORT:-18030}:9999"
+      - '127.0.0.1:${IDENTITY_ADMIN_PORT:-18030}:9999'
     environment:
       GOTRUE_API_HOST: 0.0.0.0
       GOTRUE_API_PORT: 9999
@@ -312,19 +312,19 @@ services:
       GOTRUE_DB_DRIVER: postgres
       GOTRUE_DB_DATABASE_URL: postgres://auth_identity:${IDENTITY_DB_PASSWORD:?Run scripts/full-stack.sh env}@control-db:5432/postgres?search_path=auth
       GOTRUE_SITE_URL: http://identity.localhost:${API_GW_PORT}
-      GOTRUE_DISABLE_SIGNUP: "true"
+      GOTRUE_DISABLE_SIGNUP: 'true'
       GOTRUE_JWT_ADMIN_ROLES: service_role
       GOTRUE_JWT_AUD: authenticated
       GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
-      GOTRUE_JWT_EXP: "3600"
+      GOTRUE_JWT_EXP: '3600'
       GOTRUE_JWT_SECRET: ${IDENTITY_JWT_SECRET:?Run scripts/full-stack.sh env}
       GOTRUE_JWT_ISSUER: http://identity.localhost:${API_GW_PORT}/auth/v1
-      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
-      GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: "false"
-      GOTRUE_MAILER_AUTOCONFIRM: "true"
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: 'true'
+      GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: 'false'
+      GOTRUE_MAILER_AUTOCONFIRM: 'true'
       GOTRUE_LOG_LEVEL: info
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:9999/health"]
+      test: ['CMD', 'wget', '--no-verbose', '--tries=1', '--spider', 'http://127.0.0.1:9999/health']
       interval: 5s
       timeout: 5s
       retries: 10
@@ -339,14 +339,22 @@ services:
     working_dir: /app
     volumes:
       - ./exchange:/app
-    command: ["sh", "-c", "npm ci --omit=dev --no-audit --no-fund && node server.mjs"]
+    command: ['sh', '-c', 'npm ci --omit=dev --no-audit --no-fund && node server.mjs']
     environment:
       IDENTITY_JWT_SECRET: ${IDENTITY_JWT_SECRET:?Run scripts/full-stack.sh env}
       TENANT_A_JWT_SECRET: ${TENANT_A_JWT_SECRET}
       TENANT_B_JWT_SECRET: ${TENANT_B_JWT_SECRET}
       CONTROL_DB_URL: postgres://token_exchange:${TOKEN_EXCHANGE_DB_PASSWORD:?Run scripts/full-stack.sh env}@control-db:5432/postgres
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:8080/exchange/health"]
+      test:
+        [
+          'CMD',
+          'wget',
+          '--no-verbose',
+          '--tries=1',
+          '--spider',
+          'http://127.0.0.1:8080/exchange/health',
+        ]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -361,16 +369,16 @@ services:
     environment:
       PGRST_DB_URI: postgres://authenticator:${TENANT_A_ADMIN_PASSWORD}@postgres-a:5432/${TENANT_A_DB_NAME:-postgres}
       PGRST_DB_SCHEMAS: public,graphql_public
-      PGRST_DB_MAX_ROWS: "1000"
+      PGRST_DB_MAX_ROWS: '1000'
       PGRST_DB_EXTRA_SEARCH_PATH: public
       PGRST_DB_ANON_ROLE: anon
-      PGRST_ADMIN_SERVER_PORT: "3001"
+      PGRST_ADMIN_SERVER_PORT: '3001'
       PGRST_ADMIN_SERVER_HOST: 127.0.0.1
       PGRST_JWT_SECRET: ${TENANT_A_JWT_SECRET}
-      PGRST_DB_USE_LEGACY_GUCS: "false"
-      PGRST_APP_SETTINGS_JWT_EXP: "3600"
+      PGRST_DB_USE_LEGACY_GUCS: 'false'
+      PGRST_APP_SETTINGS_JWT_EXP: '3600'
     healthcheck:
-      test: ["CMD", "postgrest", "--ready"]
+      test: ['CMD', 'postgrest', '--ready']
       interval: 5s
       timeout: 5s
       retries: 10
@@ -385,16 +393,16 @@ services:
     environment:
       PGRST_DB_URI: postgres://authenticator:${TENANT_B_ADMIN_PASSWORD}@postgres-b:5432/${TENANT_B_DB_NAME:-postgres}
       PGRST_DB_SCHEMAS: public,graphql_public
-      PGRST_DB_MAX_ROWS: "1000"
+      PGRST_DB_MAX_ROWS: '1000'
       PGRST_DB_EXTRA_SEARCH_PATH: public
       PGRST_DB_ANON_ROLE: anon
-      PGRST_ADMIN_SERVER_PORT: "3001"
+      PGRST_ADMIN_SERVER_PORT: '3001'
       PGRST_ADMIN_SERVER_HOST: 127.0.0.1
       PGRST_JWT_SECRET: ${TENANT_B_JWT_SECRET}
-      PGRST_DB_USE_LEGACY_GUCS: "false"
-      PGRST_APP_SETTINGS_JWT_EXP: "3600"
+      PGRST_DB_USE_LEGACY_GUCS: 'false'
+      PGRST_APP_SETTINGS_JWT_EXP: '3600'
     healthcheck:
-      test: ["CMD", "postgrest", "--ready"]
+      test: ['CMD', 'postgrest', '--ready']
       interval: 5s
       timeout: 5s
       retries: 10
@@ -415,7 +423,11 @@ services:
       PG_META_DB_PASSWORD: ${TENANT_A_ADMIN_PASSWORD}
       CRYPTO_KEY: ${TENANT_A_META_CRYPTO_KEY}
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"fetch('http://localhost:8080/health').then(r=>{if(!r.ok)process.exit(1)})\""]
+      test:
+        [
+          'CMD-SHELL',
+          'node -e "fetch(''http://localhost:8080/health'').then(r=>{if(!r.ok)process.exit(1)})"',
+        ]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -436,7 +448,11 @@ services:
       PG_META_DB_PASSWORD: ${TENANT_B_ADMIN_PASSWORD}
       CRYPTO_KEY: ${TENANT_B_META_CRYPTO_KEY}
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"fetch('http://localhost:8080/health').then(r=>{if(!r.ok)process.exit(1)})\""]
+      test:
+        [
+          'CMD-SHELL',
+          'node -e "fetch(''http://localhost:8080/health'').then(r=>{if(!r.ok)process.exit(1)})"',
+        ]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -448,7 +464,7 @@ services:
     command:
       - start
       - --user-worker-request-idle-timeout
-      - "150000"
+      - '150000'
       - --main-service
       - /home/deno/functions/main
     volumes:
@@ -465,10 +481,10 @@ services:
       SUPABASE_ANON_KEY: ${TENANT_A_ANON_KEY}
       SUPABASE_SERVICE_ROLE_KEY: ${TENANT_A_SERVICE_ROLE_KEY}
       SUPABASE_DB_URL: postgresql://postgres:${TENANT_A_ADMIN_PASSWORD}@postgres-a:5432/${TENANT_A_DB_NAME:-postgres}
-      VERIFY_JWT: "true"
+      VERIFY_JWT: 'true'
       PROJECT_ID: poc-a
     healthcheck:
-      test: ["CMD-SHELL", "timeout 1 bash -c '</dev/tcp/127.0.0.1/9000'"]
+      test: ['CMD-SHELL', "timeout 1 bash -c '</dev/tcp/127.0.0.1/9000'"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -480,7 +496,7 @@ services:
     command:
       - start
       - --user-worker-request-idle-timeout
-      - "150000"
+      - '150000'
       - --main-service
       - /home/deno/functions/main
     volumes:
@@ -497,10 +513,10 @@ services:
       SUPABASE_ANON_KEY: ${TENANT_B_ANON_KEY}
       SUPABASE_SERVICE_ROLE_KEY: ${TENANT_B_SERVICE_ROLE_KEY}
       SUPABASE_DB_URL: postgresql://postgres:${TENANT_B_ADMIN_PASSWORD}@postgres-b:5432/${TENANT_B_DB_NAME:-postgres}
-      VERIFY_JWT: "true"
+      VERIFY_JWT: 'true'
       PROJECT_ID: poc-b
     healthcheck:
-      test: ["CMD-SHELL", "timeout 1 bash -c '</dev/tcp/127.0.0.1/9000'"]
+      test: ['CMD-SHELL', "timeout 1 bash -c '</dev/tcp/127.0.0.1/9000'"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -513,7 +529,7 @@ services:
       meta-a:
         condition: service_healthy
     ports:
-      - "127.0.0.1:${STUDIO_A_PORT:-18010}:3000"
+      - '127.0.0.1:${STUDIO_A_PORT:-18010}:3000'
     environment:
       HOSTNAME: 0.0.0.0
       STUDIO_PG_META_URL: http://meta-a:8080
@@ -524,20 +540,24 @@ services:
       POSTGRES_USER_READ_WRITE: postgres
       PG_META_CRYPTO_KEY: ${TENANT_A_META_CRYPTO_KEY}
       PGRST_DB_SCHEMAS: public,graphql_public
-      PGRST_DB_MAX_ROWS: "1000"
+      PGRST_DB_MAX_ROWS: '1000'
       PGRST_DB_EXTRA_SEARCH_PATH: public
       DEFAULT_ORGANIZATION_NAME: Local projects
       DEFAULT_PROJECT_NAME: Project A
-      SUPABASE_URL: http://api-gw:8000
+      SUPABASE_URL: http://poc-a.localhost:8000
       SUPABASE_PUBLIC_URL: http://poc-a.localhost:${API_GW_PORT}
       SUPABASE_ANON_KEY: ${TENANT_A_ANON_KEY}
       SUPABASE_SERVICE_KEY: ${TENANT_A_SERVICE_ROLE_KEY}
       AUTH_JWT_SECRET: ${TENANT_A_JWT_SECRET}
-      ENABLED_FEATURES_LOGS_ALL: "false"
+      ENABLED_FEATURES_LOGS_ALL: 'false'
       SNIPPETS_MANAGEMENT_FOLDER: /app/snippets
       EDGE_FUNCTIONS_MANAGEMENT_FOLDER: /app/edge-functions
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"fetch('http://localhost:3000/api/platform/profile').then(r=>{if(!r.ok)process.exit(1)})\""]
+      test:
+        [
+          'CMD-SHELL',
+          'node -e "fetch(''http://localhost:3000/api/platform/profile'').then(r=>{if(!r.ok)process.exit(1)})"',
+        ]
       interval: 10s
       timeout: 10s
       retries: 10
@@ -551,7 +571,7 @@ services:
       meta-b:
         condition: service_healthy
     ports:
-      - "127.0.0.1:${STUDIO_B_PORT:-18020}:3000"
+      - '127.0.0.1:${STUDIO_B_PORT:-18020}:3000'
     environment:
       HOSTNAME: 0.0.0.0
       STUDIO_PG_META_URL: http://meta-b:8080
@@ -562,20 +582,24 @@ services:
       POSTGRES_USER_READ_WRITE: postgres
       PG_META_CRYPTO_KEY: ${TENANT_B_META_CRYPTO_KEY}
       PGRST_DB_SCHEMAS: public,graphql_public
-      PGRST_DB_MAX_ROWS: "1000"
+      PGRST_DB_MAX_ROWS: '1000'
       PGRST_DB_EXTRA_SEARCH_PATH: public
       DEFAULT_ORGANIZATION_NAME: Local projects
       DEFAULT_PROJECT_NAME: Project B
-      SUPABASE_URL: http://api-gw:8000
+      SUPABASE_URL: http://poc-b.localhost:8000
       SUPABASE_PUBLIC_URL: http://poc-b.localhost:${API_GW_PORT}
       SUPABASE_ANON_KEY: ${TENANT_B_ANON_KEY}
       SUPABASE_SERVICE_KEY: ${TENANT_B_SERVICE_ROLE_KEY}
       AUTH_JWT_SECRET: ${TENANT_B_JWT_SECRET}
-      ENABLED_FEATURES_LOGS_ALL: "false"
+      ENABLED_FEATURES_LOGS_ALL: 'false'
       SNIPPETS_MANAGEMENT_FOLDER: /app/snippets
       EDGE_FUNCTIONS_MANAGEMENT_FOLDER: /app/edge-functions
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"fetch('http://localhost:3000/api/platform/profile').then(r=>{if(!r.ok)process.exit(1)})\""]
+      test:
+        [
+          'CMD-SHELL',
+          'node -e "fetch(''http://localhost:3000/api/platform/profile'').then(r=>{if(!r.ok)process.exit(1)})"',
+        ]
       interval: 10s
       timeout: 10s
       retries: 10
@@ -607,16 +631,18 @@ services:
       functions-b:
         condition: service_healthy
     ports:
-      - "127.0.0.1:${API_GW_PORT:-18000}:8000"
+      - '127.0.0.1:${API_GW_PORT:-18000}:8000'
     volumes:
       - ./envoy/multitenant.yaml:/etc/envoy/envoy.yaml:ro
-    command: ["-c", "/etc/envoy/envoy.yaml", "--log-level", "warning"]
+    command: ['-c', '/etc/envoy/envoy.yaml', '--log-level', 'warning']
     healthcheck:
-      test: ["CMD-SHELL", "timeout 1 bash -c '</dev/tcp/127.0.0.1/8000'"]
+      test: ['CMD-SHELL', "timeout 1 bash -c '</dev/tcp/127.0.0.1/8000'"]
       interval: 5s
       timeout: 5s
       retries: 10
-    networks: [poc]
+    networks:
+      poc:
+        aliases: [poc-a.localhost, poc-b.localhost]
 
 volumes:
   control-data:

@@ -9,7 +9,7 @@ static_resources:
         - filters:
             - name: envoy.filters.network.http_connection_manager
               typed_config:
-                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                '@type': type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: multitenant_ingress
                 normalize_path: true
                 merge_slashes: true
@@ -20,7 +20,7 @@ static_resources:
                 access_log:
                   - name: envoy.access_loggers.stdout
                     typed_config:
-                      "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                      '@type': type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
                       log_format:
                         text_format_source:
                           inline_string: "%REQ(:AUTHORITY)% %REQ(:METHOD)% %REQ(:PATH)% %RESPONSE_CODE%\n"
@@ -29,23 +29,23 @@ static_resources:
                   virtual_hosts:
                     - name: project_a
                       domains:
-                        - "poc-a.localhost:18000"
+                        - 'poc-a.localhost:*'
                       cors: &cors
                         allow_origin_string_match:
                           - safe_regex:
-                              regex: ".*"
-                        allow_methods: "GET,POST,PUT,PATCH,DELETE,OPTIONS,HEAD"
-                        allow_headers: "authorization,apikey,content-type,x-client-info,x-supabase-api-version,x-upsert"
-                        expose_headers: "content-range,location,range,server-timing"
-                        max_age: "3600"
+                              regex: '.*'
+                        allow_methods: 'GET,POST,PUT,PATCH,DELETE,OPTIONS,HEAD'
+                        allow_headers: 'authorization,apikey,content-type,x-client-info,x-supabase-api-version,x-upsert'
+                        expose_headers: 'content-range,location,range,server-timing'
+                        max_age: '3600'
                       request_headers_to_add: &trusted_tenant_headers
                         - header:
                             key: x-forwarded-host
-                            value: "%REQ(:AUTHORITY)%"
+                            value: '%REQ(:AUTHORITY)%'
                           append_action: OVERWRITE_IF_EXISTS_OR_ADD
                         - header:
                             key: x-forwarded-port
-                            value: "%DOWNSTREAM_LOCAL_PORT%"
+                            value: '%DOWNSTREAM_LOCAL_PORT%'
                           append_action: OVERWRITE_IF_EXISTS_OR_ADD
                       routes:
                         - name: project_a_graphql
@@ -102,13 +102,13 @@ static_resources:
                         - name: project_a_auth
                           match:
                             safe_regex:
-                              regex: "/auth/v1/(token|user|logout)"
+                              regex: '/auth/v1/(token|user|logout)'
                           route:
                             cluster: auth_a
                             regex_rewrite:
                               pattern:
-                                regex: "^/auth/v1"
-                              substitution: ""
+                                regex: '^/auth/v1'
+                              substitution: ''
                             timeout: 30s
                         - name: project_a_default_deny
                           match:
@@ -117,26 +117,26 @@ static_resources:
                             status: 404
                     - name: identity
                       domains:
-                        - "identity.localhost:18000"
+                        - 'identity.localhost:*'
                       cors:
                         allow_origin_string_match:
-                          - exact: "http://identity.localhost:18000"
-                          - exact: "http://poc-a.localhost:18000"
-                          - exact: "http://poc-b.localhost:18000"
-                        allow_methods: "GET,POST,OPTIONS"
-                        allow_headers: "authorization,apikey,content-type,x-client-info,x-supabase-api-version"
-                        max_age: "3600"
+                          - exact: 'http://identity.localhost:18000'
+                          - exact: 'http://poc-a.localhost:18000'
+                          - exact: 'http://poc-b.localhost:18000'
+                        allow_methods: 'GET,POST,OPTIONS'
+                        allow_headers: 'authorization,apikey,content-type,x-client-info,x-supabase-api-version'
+                        max_age: '3600'
                       routes:
                         - name: identity_auth_login
                           match:
                             safe_regex:
-                              regex: "/auth/v1/(token|signup|user|logout|settings|health)"
+                              regex: '/auth/v1/(token|signup|user|logout|settings|health)'
                           route:
                             cluster: auth_identity
                             regex_rewrite:
                               pattern:
-                                regex: "^/auth/v1"
-                              substitution: ""
+                                regex: '^/auth/v1'
+                              substitution: ''
                             timeout: 30s
                         - name: identity_token_exchange
                           match:
@@ -151,7 +151,7 @@ static_resources:
                             status: 404
                     - name: project_b
                       domains:
-                        - "poc-b.localhost:18000"
+                        - 'poc-b.localhost:*'
                       cors: *cors
                       request_headers_to_add: *trusted_tenant_headers
                       routes:
@@ -209,13 +209,13 @@ static_resources:
                         - name: project_b_auth
                           match:
                             safe_regex:
-                              regex: "/auth/v1/(token|user|logout)"
+                              regex: '/auth/v1/(token|user|logout)'
                           route:
                             cluster: auth_b
                             regex_rewrite:
                               pattern:
-                                regex: "^/auth/v1"
-                              substitution: ""
+                                regex: '^/auth/v1'
+                              substitution: ''
                             timeout: 30s
                         - name: project_b_default_deny
                           match:
@@ -225,13 +225,13 @@ static_resources:
                 http_filters:
                   - name: envoy.filters.http.cors
                     typed_config:
-                      "@type": type.googleapis.com/envoy.extensions.filters.http.cors.v3.Cors
+                      '@type': type.googleapis.com/envoy.extensions.filters.http.cors.v3.Cors
                   - name: envoy.filters.http.router
                     typed_config:
-                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+                      '@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
                 request_id_extension:
                   typed_config:
-                    "@type": type.googleapis.com/envoy.extensions.request_id.uuid.v3.UuidRequestIdConfig
+                    '@type': type.googleapis.com/envoy.extensions.request_id.uuid.v3.UuidRequestIdConfig
                 common_http_protocol_options:
                   headers_with_underscores_action: REJECT_REQUEST
 
