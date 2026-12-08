@@ -138,34 +138,6 @@ async function assertIdentityRows() {
   pass('GraphQL is enabled and returns the isolated A/B schema through the gateway')
 }
 
-// Project-level login is closed, so tests mint the kind of token the Token Exchange will
-// issue: signed with the Project secret, with a `sub` that has no auth.users row.
-function mintToken(tenant, sub, role = 'editor') {
-  const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
-  const now = Math.floor(Date.now() / 1000)
-  const body = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({
-    sub,
-    role,
-    aud: 'authenticated',
-    iat: now,
-    exp: now + 300,
-  })}`
-  return `${body}.${createHmac('sha256', tenant.jwtSecret).update(body).digest('base64url')}`
-}
-
-function memberFor(tenant, id, role = 'editor') {
-  const token = mintToken(tenant, id, role)
-  const client = createClient(tenant.base, tenant.anonKey, {
-    accessToken: async () => token,
-    auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
-    realtime: { params: { eventsPerSecond: 50 } },
-  })
-  clients.add(client)
-  const member = { client, user: { id }, token }
-  if (role === 'editor') userClients.set(tenant.id, member)
-  return member
-}
-
 // Runs SQL as the Project admin through the internal network (not through the gateway).
 function adminSql(tenant, sql, user = 'postgres') {
   const suffix = tenant.label.toLowerCase()
@@ -287,6 +259,14 @@ async function signIn(tenant, { email, password }) {
   const { data, error } = await client.auth.signInWithPassword({ email, password })
   assert(!error, `${tenant.id} password sign-in failed: ${error?.message}`)
   return { client, session: data.session, claims: claimsOf(data.session.access_token) }
+}
+
+async function userFor(tenant, role = 'editor') {
+  const created = await createUser(tenant, { role })
+  const { client, session } = await signIn(tenant, created)
+  const user = { client, user: { id: created.id }, token: session.access_token }
+  if (role === 'editor') userClients.set(tenant.id, user)
+  return user
 }
 
 async function verifyProjectLogin() {
@@ -554,8 +534,8 @@ async function verifyAccessChanges() {
 }
 
 async function verifyAuthAndRls() {
-  const a = memberFor(A, randomUUID())
-  const b = memberFor(B, randomUUID())
+  const a = await userFor(A)
+  const b = await userFor(B)
 
   for (const [tenant, account] of [
     [A, a],
@@ -599,11 +579,9 @@ const isGrantFailure = (error) => error?.code === '42501' && /permission denied/
 const isRlsFailure = (error) => error?.code === '42501' && /row-level security/.test(error.message)
 
 async function verifyViewerAndEditor() {
-  const id = randomUUID()
-
   for (const tenant of [A, B]) {
-    const viewer = memberFor(tenant, id, 'viewer')
-    const editor = memberFor(tenant, id, 'editor')
+    const viewer = await userFor(tenant, 'viewer')
+    const editor = await userFor(tenant)
 
     // viewer reads through REST, GraphQL and a read function
     const { data: rows, error: readError } = await viewer.client
@@ -631,7 +609,7 @@ async function verifyViewerAndEditor() {
     )
 
     // viewer writes are refused by a missing GRANT, not by RLS
-    const row = { owner_id: id, project_id: tenant.id, payload: 'viewer-write' }
+    const row = { owner_id: viewer.user.id, project_id: tenant.id, payload: 'viewer-write' }
     const { error: viewerInsert } = await viewer.client.from('tenant_owned_records').insert(row)
     assert(
       isGrantFailure(viewerInsert),
@@ -645,18 +623,12 @@ async function verifyViewerAndEditor() {
       isGrantFailure(viewerUpdate),
       `${tenant.id} viewer update was not refused by a GRANT: ${viewerUpdate?.message}`
     )
-    const mutation = await graphql(
-      tenant,
-      viewer.token,
-      `mutation { insertIntotenant_owned_recordsCollection(objects: [{owner_id: "${id}", project_id: "${tenant.id}", payload: "gql"}]) { affectedCount } }`
-    )
+    const insertMutation = (owner) =>
+      `mutation { insertIntotenant_owned_recordsCollection(objects: [{owner_id: "${owner}", project_id: "${tenant.id}", payload: "gql"}]) { affectedCount } }`
+    const mutation = await graphql(tenant, viewer.token, insertMutation(viewer.user.id))
     assert(mutation.body?.errors?.length, `${tenant.id} viewer GraphQL mutation was accepted`)
     // Positive control: the same mutation works for an editor, so the viewer error is the role, not a typo.
-    const editorMutation = await graphql(
-      tenant,
-      mintToken(tenant, id, 'editor'),
-      `mutation { insertIntotenant_owned_recordsCollection(objects: [{owner_id: "${id}", project_id: "${tenant.id}", payload: "gql"}]) { affectedCount } }`
-    )
+    const editorMutation = await graphql(tenant, editor.token, insertMutation(editor.user.id))
     assert(
       !editorMutation.body?.errors &&
         editorMutation.body?.data?.insertIntotenant_owned_recordsCollection?.affectedCount === 1,
@@ -664,11 +636,12 @@ async function verifyViewerAndEditor() {
     )
 
     // editor writes; with the same GRANTs, a forged owner is refused by RLS
-    const { error: editorInsert } = await editor.client.from('tenant_owned_records').insert(row)
+    const ownRow = { ...row, owner_id: editor.user.id }
+    const { error: editorInsert } = await editor.client.from('tenant_owned_records').insert(ownRow)
     assert(!editorInsert, `${tenant.id} editor insert failed: ${editorInsert?.message}`)
     const { error: forged } = await editor.client
       .from('tenant_owned_records')
-      .insert({ ...row, owner_id: randomUUID() })
+      .insert({ ...ownRow, owner_id: randomUUID() })
     assert(
       isRlsFailure(forged),
       `${tenant.id} editor forged owner was not refused by RLS: ${forged?.message}`
@@ -800,6 +773,185 @@ async function verifyViewerAndEditor() {
   )
 }
 
+// An administrator gives an uploaded object to a User (ADR 0005).
+function assignObject(tenant, bucket, name, ownerId) {
+  const updated = adminSql(
+    tenant,
+    `UPDATE storage.objects SET owner_id = '${ownerId}' WHERE bucket_id = '${bucket}' AND name = '${name}';`,
+    'supabase_admin'
+  )
+  assert(updated.trim() === 'UPDATE 1', `${tenant.id} could not assign ${name}: ${updated}`)
+}
+
+// Records and objects are private to their owner (ADR 0005).
+async function verifyOwnership() {
+  const bucket = `poc-owner-${randomBytes(5).toString('hex')}`
+  for (const tenant of [A, B]) {
+    await ensureBucket(adminFor(tenant), bucket, false)
+    temporaryBuckets.push({ tenant, name: bucket })
+    const owner = await userFor(tenant)
+    const intruder = await userFor(tenant)
+    const viewer = await userFor(tenant, 'viewer')
+    const records = ({ client }) => client.from('tenant_owned_records')
+    const row = (user, payload) => ({ owner_id: user.user.id, project_id: tenant.id, payload })
+
+    // records: an editor manages their own
+    const { data: record, error: inserted } = await records(owner)
+      .insert(row(owner, 'mine'))
+      .select('id')
+      .single()
+    assert(!inserted, `${tenant.id} editor insert failed: ${inserted?.message}`)
+    const read = async (user, id) => (await records(user).select('payload').eq('id', id)).data
+    const update = (user, id, values) => records(user).update(values).eq('id', id).select('id')
+    const remove = (user, id) => records(user).delete().eq('id', id).select('id')
+    const updated = await update(owner, record.id, { payload: 'changed' })
+    assert(
+      updated.data?.length === 1,
+      `${tenant.id} editor update failed: ${updated.error?.message}`
+    )
+
+    // records: another editor sees and changes nothing
+    assert(
+      (await read(intruder, record.id))?.length === 0,
+      `${tenant.id} record was read by another`
+    )
+    const theirUpdate = await update(intruder, record.id, { payload: 'stolen' })
+    const theirDelete = await remove(intruder, record.id)
+    assert(
+      theirUpdate.data?.length === 0 && theirDelete.data?.length === 0,
+      `${tenant.id} record was changed or deleted by another`
+    )
+    assert(
+      (await read(owner, record.id))?.[0]?.payload === 'changed',
+      `${tenant.id} owner's record did not survive`
+    )
+    for (const [action, { error }] of [
+      ['insert for another', await records(intruder).insert(row(owner, 'forged'))],
+      ['give away', await update(owner, record.id, { owner_id: intruder.user.id })],
+    ]) {
+      assert(isRlsFailure(error), `${tenant.id} ${action}: ${error?.message ?? 'was accepted'}`)
+    }
+    const deleted = await remove(owner, record.id)
+    assert(
+      deleted.data?.length === 1,
+      `${tenant.id} editor delete failed: ${deleted.error?.message}`
+    )
+
+    // records: a viewer reads what is theirs and writes nothing
+    const assigned = randomUUID()
+    adminSql(
+      tenant,
+      `INSERT INTO public.tenant_owned_records (id, owner_id, project_id, payload) VALUES ('${assigned}', '${viewer.user.id}', '${tenant.id}', 'assigned');`
+    )
+    for (const [action, { error }] of [
+      ['insert', await records(viewer).insert(row(viewer, 'no'))],
+      ['update', await update(viewer, assigned, { payload: 'no' })],
+      ['delete', await remove(viewer, assigned)],
+    ]) {
+      assert(
+        isGrantFailure(error),
+        `${tenant.id} viewer ${action}: ${error?.message ?? 'was accepted'}`
+      )
+    }
+    assert(
+      (await read(viewer, assigned))?.[0]?.payload === 'assigned',
+      `${tenant.id} viewer could not read their record`
+    )
+    const { data: theirs } = await records(owner)
+      .insert(row(owner, 'not the viewer'))
+      .select('id')
+      .single()
+    assert((await read(owner, theirs.id))?.length === 1, `${tenant.id} owner lost their record`)
+    assert(
+      (await read(viewer, theirs.id))?.length === 0,
+      `${tenant.id} viewer read another's record`
+    )
+    const authenticatedHasAccess = adminSql(
+      tenant,
+      `SELECT has_table_privilege('authenticated', 'public.tenant_owned_records', 'SELECT, INSERT, UPDATE, DELETE');`
+    )
+    assert(
+      authenticatedHasAccess.trim() === 'f',
+      `${tenant.id} authenticated can reach the owned records`
+    )
+
+    // objects: an editor manages their own
+    const objects = ({ client }) => client.storage.from(bucket)
+    const path = 'owned.txt'
+    await upload(owner.client, tenant, bucket, path, 'mine')
+    temporaryObjects.push({ tenant, bucket, path })
+    const replaced = await objects(owner).update(path, 'changed')
+    assert(!replaced.error, `${tenant.id} editor replace failed: ${replaced.error?.message}`)
+
+    // objects: another editor sees and changes nothing
+    for (const [action, { error }] of [
+      ['read', await objects(intruder).download(path)],
+      ['replace', await objects(intruder).update(path, 'stolen')],
+      ['upsert', await objects(intruder).upload(path, 'stolen', { upsert: true })],
+    ]) {
+      assert(error, `${tenant.id} another editor could ${action} an object`)
+    }
+    const theirRemove = await objects(intruder).remove([path])
+    assert(!theirRemove.data?.length, `${tenant.id} another editor deleted an object`)
+    assert(
+      (await readObject(owner.client, tenant, bucket, path)).toString() === 'changed',
+      `${tenant.id} owner's object did not survive`
+    )
+
+    // the Storage API sets the owner itself, so forged owners are checked at the database
+    const asOwner = (sql) =>
+      adminSql(
+        tenant,
+        `BEGIN; SET LOCAL ROLE editor; SET LOCAL "request.jwt.claims" = '{"sub":"${owner.user.id}","role":"editor"}'; ${sql}; ROLLBACK;`,
+        'supabase_admin'
+      )
+    const insertAs = (id) =>
+      `INSERT INTO storage.objects (bucket_id, name, owner_id) VALUES ('${bucket}', 'forged.txt', '${id}')`
+    asOwner(insertAs(owner.user.id)) // positive control
+    for (const sql of [
+      insertAs(intruder.user.id),
+      `UPDATE storage.objects SET owner_id = '${intruder.user.id}' WHERE bucket_id = '${bucket}' AND name = '${path}'`,
+    ]) {
+      let refusal = ''
+      try {
+        asOwner(sql)
+      } catch (error) {
+        refusal = error.stderr
+      }
+      assert(/row-level security/.test(refusal), `${tenant.id} database accepted: ${sql}`)
+    }
+    const removed = await objects(owner).remove([path])
+    assert(
+      removed.data?.length === 1,
+      `${tenant.id} editor delete failed: ${removed.error?.message}`
+    )
+
+    // objects: a viewer reads what an administrator assigned to them
+    await upload(adminFor(tenant), tenant, bucket, 'assigned.txt', 'assigned')
+    temporaryObjects.push({ tenant, bucket, path: 'assigned.txt' })
+    assert(
+      (await objects(viewer).download('assigned.txt')).error,
+      `${tenant.id} viewer read an unassigned object`
+    )
+    assignObject(tenant, bucket, 'assigned.txt', viewer.user.id)
+    assert(
+      (await readObject(viewer.client, tenant, bucket, 'assigned.txt')).toString() === 'assigned',
+      `${tenant.id} viewer could not read their object`
+    )
+    assert((await objects(viewer).upload('viewer.txt', 'no')).error, `${tenant.id} viewer uploaded`)
+    await objects(viewer).update('assigned.txt', 'no')
+    await objects(viewer).remove(['assigned.txt'])
+    assert(
+      (await readObject(adminFor(tenant), tenant, bucket, 'assigned.txt')).toString() ===
+        'assigned',
+      `${tenant.id} viewer changed or deleted their object`
+    )
+  }
+  pass(
+    'Records and Storage objects are private to their owner, and a viewer only reads, in A and B'
+  )
+}
+
 // viewer reads and cannot write, editor reads and writes, and a token never crosses Projects (ADR 0003).
 async function verifyViewerStorage() {
   const bucket = `poc-viewer-${randomBytes(5).toString('hex')}`
@@ -817,8 +969,11 @@ async function verifyViewerStorage() {
   ]) {
     const admin = adminFor(tenant)
 
-    const viewer = memberFor(tenant, randomUUID(), 'viewer').client.storage.from(bucket)
-    const editor = memberFor(tenant, randomUUID(), 'editor').client.storage.from(bucket)
+    const viewerUser = await userFor(tenant, 'viewer')
+    const editorUser = await userFor(tenant)
+    assignObject(tenant, bucket, path, viewerUser.user.id)
+    const viewer = viewerUser.client.storage.from(bucket)
+    const editor = editorUser.client.storage.from(bucket)
 
     // viewer: reads, and every write is refused by the table GRANT, not by RLS or a missing schema USAGE
     const read = await viewer.download(path)
@@ -864,11 +1019,16 @@ async function verifyViewerStorage() {
       `${tenant.id} editor Storage delete failed: ${removed.error?.message}`
     )
 
-    // a token for this Project does not work in the other one
-    for (const role of ['viewer', 'editor']) {
-      const crossed = clientWithToken(other, memberFor(tenant, randomUUID(), role).token).storage
-      const { error } = await crossed.from(bucket).download(path)
-      assert(error, `${role} token for ${tenant.id} read an object in ${other.id}`)
+    // a token for this Project does not work in the other one. Owner rules would hide the
+    // object anyway, so require the signature rejection.
+    for (const { token } of [viewerUser, editorUser]) {
+      const own = await getAs(tenant, '/storage/v1/bucket', token)
+      assert(own.response.ok, `${tenant.id} Storage refused its own token`)
+      const crossed = await getAs(other, '/storage/v1/bucket', token)
+      assert(
+        !crossed.response.ok && /signature/i.test(JSON.stringify(crossed.body)),
+        `${other.id} Storage did not reject a ${tenant.id} token (status ${crossed.response.status})`
+      )
     }
   }
   pass(
@@ -1510,6 +1670,16 @@ async function verifyStorageAndFunctions() {
     const studioPort = tenant === A ? env.STUDIO_A_PORT : env.STUDIO_B_PORT
     const studio = await fetch(`http://127.0.0.1:${studioPort}/api/platform/profile`)
     assert(studio.ok, `${tenant.id} Studio is not responding (HTTP ${studio.status})`)
+    // The URL and key Studio's server uses must work from inside its container.
+    const fromStudio = composeExec(`studio-${tenant.label.toLowerCase()}`, [
+      'node',
+      '-e',
+      "fetch(process.env.SUPABASE_URL + '/storage/v1/bucket', { headers: { authorization: 'Bearer ' + process.env.SUPABASE_SERVICE_KEY } }).then((r) => console.log(r.status))",
+    ])
+    assert(
+      fromStudio.trim() === '200',
+      `${tenant.id} Studio cannot reach Storage through the gateway (HTTP ${fromStudio.trim()})`
+    )
   }
 
   pass(
@@ -1549,6 +1719,15 @@ async function verifyPersistence() {
 }
 
 async function cleanup() {
+  for (const tenant of [A, B]) {
+    const ids = testUsers.filter((user) => user.tenant === tenant).map(({ id }) => `'${id}'`)
+    if (!ids.length) continue
+    try {
+      adminSql(tenant, `DELETE FROM public.tenant_owned_records WHERE owner_id IN (${ids});`)
+    } catch {
+      console.warn(`WARN: ${tenant.id} test records were not deleted`)
+    }
+  }
   for (const { tenant, id } of testUsers) {
     const deleted = await authAdmin(tenant, 'DELETE', `/admin/users/${id}`).catch(() => null)
     if (!deleted?.response.ok) console.warn(`WARN: ${tenant.id} test User ${id} was not deleted`)
@@ -1593,6 +1772,7 @@ async function cleanup() {
 try {
   assert(['all', 'persistence', 'roles'].includes(phase), `Unknown phase: ${phase}`)
   if (phase === 'roles') {
+    await verifyOwnership()
     await verifyViewerAndEditor()
     await verifyViewerStorage()
     await verifyTokenExchange()
@@ -1608,6 +1788,7 @@ try {
     await verifyAuthAndRls()
     await verifyViewerAndEditor()
     await verifyViewerStorage()
+    await verifyOwnership()
     await verifyTokenExchange()
     await verifyExchangeHardening()
     await verifyRealtime()
@@ -1618,5 +1799,12 @@ try {
   console.error(`FAIL: ${error instanceof Error ? error.message : String(error)}`)
   process.exitCode = 1
 } finally {
+  const watchdog = setTimeout(() => {
+    console.error('FAIL: cleanup did not finish within 60 seconds')
+    process.exit(1)
+  }, 60_000)
   await cleanup()
+  clearTimeout(watchdog)
+  // An open Realtime socket can keep Node alive after every check has finished.
+  process.exit(process.exitCode ?? 0)
 }
