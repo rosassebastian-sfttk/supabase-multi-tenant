@@ -85,8 +85,6 @@ services:
       POSTGRES_PASSWORD: ${CONTROL_DB_PASSWORD:?Missing CONTROL_DB_PASSWORD}
       POSTGRES_DB: postgres
       PGPORT: '5432'
-      TOKEN_EXCHANGE_DB_PASSWORD: ${TOKEN_EXCHANGE_DB_PASSWORD:?Run scripts/full-stack.sh env}
-      IDENTITY_DB_PASSWORD: ${IDENTITY_DB_PASSWORD:?Run scripts/full-stack.sh env}
     volumes:
       - control-data:/var/lib/postgresql/data
       - ./init/full-stack-control.sql:/docker-entrypoint-initdb.d/10-full-stack-control.sql:ro
@@ -295,69 +293,6 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
-    networks: [poc]
-
-  auth-identity:
-    image: ${AUTH_IMAGE:?Generate .env.dev first}
-    restart: unless-stopped
-    depends_on:
-      control-db:
-        condition: service_healthy
-    ports:
-      - '127.0.0.1:${IDENTITY_ADMIN_PORT:-18030}:9999'
-    environment:
-      GOTRUE_API_HOST: 0.0.0.0
-      GOTRUE_API_PORT: 9999
-      API_EXTERNAL_URL: http://identity.localhost:${API_GW_PORT}/auth/v1
-      GOTRUE_DB_DRIVER: postgres
-      GOTRUE_DB_DATABASE_URL: postgres://auth_identity:${IDENTITY_DB_PASSWORD:?Run scripts/full-stack.sh env}@control-db:5432/postgres?search_path=auth
-      GOTRUE_SITE_URL: http://identity.localhost:${API_GW_PORT}
-      GOTRUE_DISABLE_SIGNUP: 'true'
-      GOTRUE_JWT_ADMIN_ROLES: service_role
-      GOTRUE_JWT_AUD: authenticated
-      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
-      GOTRUE_JWT_EXP: '3600'
-      GOTRUE_JWT_SECRET: ${IDENTITY_JWT_SECRET:?Run scripts/full-stack.sh env}
-      GOTRUE_JWT_ISSUER: http://identity.localhost:${API_GW_PORT}/auth/v1
-      GOTRUE_EXTERNAL_EMAIL_ENABLED: 'true'
-      GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: 'false'
-      GOTRUE_MAILER_AUTOCONFIRM: 'true'
-      GOTRUE_LOG_LEVEL: info
-    healthcheck:
-      test: ['CMD', 'wget', '--no-verbose', '--tries=1', '--spider', 'http://127.0.0.1:9999/health']
-      interval: 5s
-      timeout: 5s
-      retries: 10
-    networks: [poc]
-
-  token-exchange:
-    image: node:24-alpine
-    restart: unless-stopped
-    depends_on:
-      control-db:
-        condition: service_healthy
-    working_dir: /app
-    volumes:
-      - ./exchange:/app
-    command: ['sh', '-c', 'npm ci --omit=dev --no-audit --no-fund && node server.mjs']
-    environment:
-      IDENTITY_JWT_SECRET: ${IDENTITY_JWT_SECRET:?Run scripts/full-stack.sh env}
-      TENANT_A_JWT_SECRET: ${TENANT_A_JWT_SECRET}
-      TENANT_B_JWT_SECRET: ${TENANT_B_JWT_SECRET}
-      CONTROL_DB_URL: postgres://token_exchange:${TOKEN_EXCHANGE_DB_PASSWORD:?Run scripts/full-stack.sh env}@control-db:5432/postgres
-    healthcheck:
-      test:
-        [
-          'CMD',
-          'wget',
-          '--no-verbose',
-          '--tries=1',
-          '--spider',
-          'http://127.0.0.1:8080/exchange/health',
-        ]
-      interval: 5s
-      timeout: 5s
-      retries: 30
     networks: [poc]
 
   rest-a:
@@ -610,10 +545,6 @@ services:
     image: ${ENVOY_IMAGE:?Generate .env.dev first}
     restart: unless-stopped
     depends_on:
-      auth-identity:
-        condition: service_healthy
-      token-exchange:
-        condition: service_healthy
       auth-a:
         condition: service_healthy
       auth-b:
