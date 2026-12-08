@@ -19,15 +19,27 @@ END
 $$;
 
 ALTER TABLE public.tenant_owned_records ENABLE ROW LEVEL SECURITY;
-GRANT SELECT, INSERT ON public.tenant_owned_records TO authenticated;
+-- Private to the owner (ADR 0005): viewer reads, editor also writes.
+REVOKE ALL ON public.tenant_owned_records FROM authenticated;
+GRANT SELECT ON public.tenant_owned_records TO viewer, editor;
+GRANT INSERT, UPDATE, DELETE ON public.tenant_owned_records TO editor;
 DROP POLICY IF EXISTS tenant_owned_records_select ON public.tenant_owned_records;
 CREATE POLICY tenant_owned_records_select
-  ON public.tenant_owned_records FOR SELECT TO authenticated, viewer, editor
+  ON public.tenant_owned_records FOR SELECT TO viewer, editor
   USING ((SELECT auth.uid()) = owner_id);
 DROP POLICY IF EXISTS tenant_owned_records_insert ON public.tenant_owned_records;
 CREATE POLICY tenant_owned_records_insert
-  ON public.tenant_owned_records FOR INSERT TO authenticated, editor
+  ON public.tenant_owned_records FOR INSERT TO editor
   WITH CHECK ((SELECT auth.uid()) = owner_id);
+DROP POLICY IF EXISTS tenant_owned_records_update ON public.tenant_owned_records;
+CREATE POLICY tenant_owned_records_update
+  ON public.tenant_owned_records FOR UPDATE TO editor
+  USING ((SELECT auth.uid()) = owner_id)
+  WITH CHECK ((SELECT auth.uid()) = owner_id);
+DROP POLICY IF EXISTS tenant_owned_records_delete ON public.tenant_owned_records;
+CREATE POLICY tenant_owned_records_delete
+  ON public.tenant_owned_records FOR DELETE TO editor
+  USING ((SELECT auth.uid()) = owner_id);
 
 ALTER TABLE public.tenant_owned_records REPLICA IDENTITY FULL;
 DO $$
