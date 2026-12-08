@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import sys
 
+from apply_realtime_permissions import apply_tenant as apply_tenant_permissions
 from common import load_env
 from realtime_admin import RealtimeAdminClient, slot_name_for
 from tenant_catalog import get_tenant, tenant_ids
@@ -35,8 +36,13 @@ def tenant_config(tenant_id: str, env: dict[str, str]) -> dict[str, str]:
 
 
 def register_tenant(tenant_id: str, env: dict[str, str], client: RealtimeAdminClient | None = None) -> None:
-    """Register or update a single Realtime tenant."""
+    """Register or update a single Realtime tenant.
+
+    Database permissions and the DELETE broadcast are applied first, so a tenant
+    created at deploy time gets them without running full-stack up or verify.
+    """
     config = tenant_config(tenant_id, env)
+    apply_tenant_permissions(get_tenant(tenant_id), env)
     if client is None:
         client = RealtimeAdminClient(
             api_jwt_secret=env["REALTIME_API_JWT_SECRET"],
