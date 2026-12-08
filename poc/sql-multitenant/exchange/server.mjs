@@ -7,9 +7,15 @@ const TTL_SECONDS = 300
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ROLES = ['viewer', 'editor']
 // Fixed list: the Project name from the request never picks a secret except by lookup here.
-const SECRETS = { 'poc-a': process.env.TENANT_A_JWT_SECRET, 'poc-b': process.env.TENANT_B_JWT_SECRET }
-for (const [name, secret] of Object.entries(SECRETS)) if (!secret) throw new Error(`missing JWT secret for ${name}`)
+const SECRETS = {
+  'poc-a': process.env.TENANT_A_JWT_SECRET,
+  'poc-b': process.env.TENANT_B_JWT_SECRET,
+}
+for (const [name, secret] of Object.entries(SECRETS))
+  if (!secret) throw new Error(`missing JWT secret for ${name}`)
 const db = new pg.Pool({ connectionString: process.env.CONTROL_DB_URL, max: 4 })
+// An idle connection lost to a database restart must not crash the process.
+db.on('error', (error) => console.error(error.message))
 
 const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
 const sign = (body, secret) => createHmac('sha256', secret).update(body).digest('base64url')
@@ -50,14 +56,15 @@ async function exchange(request) {
   } catch {
     return [400, { error: 'invalid body' }]
   }
-  if (typeof project !== 'string' || !Object.hasOwn(SECRETS, project)) return [400, { error: 'unknown project' }]
+  if (typeof project !== 'string' || !Object.hasOwn(SECRETS, project))
+    return [400, { error: 'unknown project' }]
 
   // Checked on every exchange, so a deleted, banned or revoked Member loses access at the next exchange.
   const { rows } = await db.query(
     `SELECT COALESCE(u.banned_until > now(), false) AS banned, m.role
        FROM auth.users u LEFT JOIN identity.memberships m ON m.member_id = u.id AND m.project = $2
       WHERE u.id = $1 AND u.deleted_at IS NULL`,
-    [member.sub, project],
+    [member.sub, project]
   )
   if (!rows[0]) return [401, { error: 'member no longer exists' }]
   if (rows[0].banned) return [403, { error: 'member is banned' }]
@@ -66,18 +73,28 @@ async function exchange(request) {
 
   const now = Math.floor(Date.now() / 1000)
   const body = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: member.sub, role, aud: 'authenticated', iat: now, exp: now + TTL_SECONDS })}`
-  return [200, { access_token: `${body}.${sign(body, SECRETS[project])}`, token_type: 'bearer', expires_in: TTL_SECONDS }]
+  return [
+    200,
+    {
+      access_token: `${body}.${sign(body, SECRETS[project])}`,
+      token_type: 'bearer',
+      expires_in: TTL_SECONDS,
+    },
+  ]
 }
 
 createServer(async (request, response) => {
   let result
   try {
     if (request.url === '/exchange/health') result = [200, { ok: true }]
-    else if (request.method === 'POST' && request.url === '/exchange/v1/token') result = await exchange(request)
+    else if (request.method === 'POST' && request.url === '/exchange/v1/token')
+      result = await exchange(request)
     else result = [404, { error: 'not found' }]
   } catch (error) {
     console.error(error.message)
     result = [500, { error: 'internal error' }]
   }
-  response.writeHead(result[0], { 'content-type': 'application/json' }).end(JSON.stringify(result[1]))
+  response
+    .writeHead(result[0], { 'content-type': 'application/json' })
+    .end(JSON.stringify(result[1]))
 }).listen(8080)
