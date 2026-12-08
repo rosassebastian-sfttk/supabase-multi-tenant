@@ -48,6 +48,13 @@ BEGIN
       ON public.tenant_owned_records FOR SELECT TO supabase_realtime_admin
       USING (true);
   END IF;
+
+  -- Stop streaming DELETE events for tenant tables. Realtime does not apply RLS
+  -- to DELETE payloads, so they would reach other tenants. This only changes
+  -- what the publication streams; stored rows are untouched.
+  IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+    ALTER PUBLICATION supabase_realtime SET (publish = 'insert, update, truncate');
+  END IF;
 END
 $$;
 """

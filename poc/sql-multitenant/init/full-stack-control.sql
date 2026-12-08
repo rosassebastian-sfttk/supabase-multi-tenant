@@ -18,4 +18,6 @@ $$;
 GRANT anon, authenticated, service_role TO supabase_realtime_admin;
 
 CREATE SCHEMA _realtime AUTHORIZATION postgres;
-CREATE PUBLICATION supabase_realtime;
+-- DELETE is not streamed: Realtime does not apply RLS to DELETE payloads, so
+-- they would reach other users. Matches apply_realtime_permissions.py.
+CREATE PUBLICATION supabase_realtime WITH (publish = 'insert, update, truncate');

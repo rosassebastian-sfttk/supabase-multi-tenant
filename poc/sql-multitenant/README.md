@@ -108,7 +108,7 @@ This shows that Realtime applies the subscriber's RLS policies to CDC `INSERT` a
 
 Limits:
 
-- `DELETE` events are **not** filtered by RLS, which matches the [Realtime Postgres Changes guide](https://supabase.com/docs/guides/realtime/postgres-changes). The verifier reports this as a `KNOWN LIMITATION` and does not fail on it: user A's unfiltered subscription receives user B's `DELETE`. Clients must filter `DELETE` payloads themselves and must not rely on RLS for them. When a future Realtime version filters `DELETE` by RLS, the verifier prints `PASS` instead and this limit should be removed.
+- `DELETE` events are **not** filtered by RLS, so the `supabase_realtime` publication no longer streams `DELETE` (`publish = 'insert, update, truncate'`). `apply_realtime_permissions.py` applies this to existing volumes without touching rows. The verifier checks that user A receives no `DELETE` payloads for its own or user B's rows. If a future Realtime version filters `DELETE` by RLS, this publication setting can be revisited.
 - The check runs once per `verify`. It is evidence for this image version, not a guarantee for future Realtime versions.
 
 The `supabase_realtime_admin` role is created with `LOGIN REPLICATION NOBYPASSRLS`, and its `SELECT` policy is `USING (true)`. `zz-fix-realtime-schema-permissions.sh` grants it permissions on the `realtime` schema.

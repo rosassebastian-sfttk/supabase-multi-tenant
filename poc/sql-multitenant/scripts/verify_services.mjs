@@ -575,8 +575,9 @@ async function verifyRealtimeCdcRlsBoundary() {
   )
   pass('Realtime CDC enforces RLS for UPDATE: unfiltered user A received its own UPDATE and did not receive user B\'s UPDATE')
 
-  // DELETE: the Realtime docs state DELETE events are not filtered by RLS.
-  // Record what happens instead of assuming it, without failing the run.
+  // DELETE: the publication no longer streams DELETE events (see
+  // apply_realtime_permissions.py), because Realtime does not apply RLS to DELETE
+  // payloads. Neither user may receive a DELETE from the server.
   const deleteReceivedA = []
   const deleteChannel = a.client.channel(`${runId}-delete`, {
     config: { postgres_changes_options: { wait: true, timeout: 12000 } },
@@ -587,6 +588,17 @@ async function verifyRealtimeCdcRlsBoundary() {
   channels.push(deleteChannel)
   await subscribeWithRetry(deleteChannel, 'unfiltered user A CDC DELETE channel')
 
+  const { data: ownDeleteA, error: ownDeleteInsertErrorA } = await a.client
+    .from('tenant_owned_records')
+    .insert({ owner_id: a.user.id, project_id: A.id, payload: `delete-user-a-cdc-${runId}` })
+    .select('id')
+    .single()
+  assert(!ownDeleteInsertErrorA, `User A CDC DELETE setup insert failed: ${ownDeleteInsertErrorA?.message}`)
+  const { error: ownDeleteErrorA } = await a.client
+    .from('tenant_owned_records')
+    .delete()
+    .eq('id', ownDeleteA.id)
+  assert(!ownDeleteErrorA, `User A CDC own delete failed: ${ownDeleteErrorA?.message}`)
   const deleteProbeB = `delete-user-b-cdc-${runId}`
   const { data: deletedB, error: deleteInsertErrorB } = await clientB
     .from('tenant_owned_records')
@@ -601,16 +613,12 @@ async function verifyRealtimeCdcRlsBoundary() {
   assert(!deleteErrorB, `User B CDC delete failed: ${deleteErrorB?.message}`)
 
   await new Promise((resolvePromise) => setTimeout(resolvePromise, 3000))
-  const deleteLeakedToA = deleteReceivedA.some((row) => row.id === deletedB.id)
-  // Known limitation, reported without failing the run: Realtime docs say DELETE
-  // payloads are not RLS-filtered. When Realtime fixes this, the leak check
-  // below becomes a PASS (user A must NOT receive user B's DELETE) and the
-  // README limit should be removed.
-  if (deleteLeakedToA) {
-    console.log('KNOWN LIMITATION: Realtime CDC DELETE is not RLS-filtered: user A\'s unfiltered subscription received user B\'s DELETE (documented; not a failure)')
-  } else {
-    pass('Realtime CDC DELETE is RLS-filtered: user A\'s unfiltered subscription did NOT receive user B\'s DELETE (previously a known limitation; update the README)')
-  }
+  const deleteLeakedToA = deleteReceivedA.some((row) => row.id === deletedB.id || row.id === ownDeleteA.id)
+  assert(
+    !deleteLeakedToA,
+    'Realtime CDC DELETE leaked: user A received a DELETE payload from the server; DELETE must not be published',
+  )
+  pass('Realtime CDC does not stream DELETE: user A received no DELETE payloads for its own or user B\'s rows')
 }
 
 async function ensureBucket(admin, bucket, isPublic) {
