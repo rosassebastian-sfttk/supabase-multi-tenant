@@ -73,6 +73,7 @@ case "${1:-help}" in
     POC_STACK=full python3 scripts/ensure_bucket.py
     compose up -d --wait auth-a auth-b rest-a rest-b storage meta-a meta-b functions-a functions-b studio-a studio-b api-gw test-client
     POC_STACK=full python3 scripts/control_plane.py register
+    POC_STACK=full python3 scripts/apply_realtime_permissions.py
     POC_STACK=full python3 scripts/verify_realtime.py
     POC_STACK=full python3 scripts/control_plane.py snapshot
     POC_STACK=full python3 scripts/prepare_test_fixtures.py
@@ -88,6 +89,7 @@ case "${1:-help}" in
     compose config --quiet
     POC_STACK=full python3 scripts/control_plane.py restore
     POC_STACK=full python3 scripts/control_plane.py register --repeat
+    POC_STACK=full python3 scripts/apply_realtime_permissions.py
     POC_STACK=full python3 scripts/verify_realtime.py
     POC_STACK=full python3 scripts/prepare_test_fixtures.py
     POC_STACK=full python3 scripts/verify.py
