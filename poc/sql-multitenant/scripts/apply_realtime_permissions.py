@@ -47,6 +47,45 @@ BEGIN
     CREATE POLICY {policy}
       ON public.tenant_owned_records FOR SELECT TO supabase_realtime_admin
       USING (true);
+
+    -- DELETE is broadcast to the owner's private topic user:<owner_id>.
+    -- Installed per tenant from the catalog, so dynamic tenants get it too.
+    CREATE OR REPLACE FUNCTION public.broadcast_tenant_owned_record_delete()
+    RETURNS trigger
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = ''
+    AS $fn$
+    BEGIN
+      PERFORM realtime.send(
+        jsonb_build_object('id', OLD.id, 'owner_id', OLD.owner_id, 'project_id', OLD.project_id),
+        'DELETE',
+        'user:' || OLD.owner_id::text,
+        true
+      );
+      RETURN OLD;
+    END;
+    $fn$;
+
+    DROP TRIGGER IF EXISTS tenant_owned_records_broadcast_delete ON public.tenant_owned_records;
+    CREATE TRIGGER tenant_owned_records_broadcast_delete
+      AFTER DELETE ON public.tenant_owned_records
+      FOR EACH ROW EXECUTE FUNCTION public.broadcast_tenant_owned_record_delete();
+  END IF;
+
+  -- Only the owner of user:<uid> may join that private topic. Requires the
+  -- Realtime schema, so it is skipped until Realtime has created realtime.messages.
+  IF EXISTS (SELECT 1 FROM information_schema.tables
+             WHERE table_schema = 'realtime' AND table_name = 'messages') THEN
+    ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY;
+    DROP POLICY IF EXISTS tenant_owner_topic_select ON realtime.messages;
+    CREATE POLICY tenant_owner_topic_select
+      ON realtime.messages FOR SELECT TO authenticated
+      USING (
+        extension = 'broadcast'
+        AND realtime.topic() = 'user:' || (SELECT auth.uid())::text
+      );
+    GRANT SELECT ON realtime.messages TO authenticated;
   END IF;
 
   -- Stop streaming DELETE events for tenant tables. Realtime does not apply RLS

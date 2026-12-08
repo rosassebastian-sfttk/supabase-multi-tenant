@@ -90,3 +90,7 @@ DROP POLICY IF EXISTS tenant_owned_records_realtime_select_b ON public.tenant_ow
 CREATE POLICY tenant_owned_records_realtime_select_b
   ON public.tenant_owned_records FOR SELECT TO supabase_realtime_admin
   USING (true);
+
+-- DELETE broadcast (trigger + realtime.messages policy) is installed for every
+-- tenant in the catalog by scripts/apply_realtime_permissions.py, not here, so
+-- dynamically registered tenants get the same behavior.

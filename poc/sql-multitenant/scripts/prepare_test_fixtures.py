@@ -41,18 +41,27 @@ $$;
 -- Private Realtime channels are authorized by RLS policies on realtime.messages.
 -- Authenticated users may read and send broadcast/presence messages on private
 -- channels in their own tenant database; anon users get no access.
+-- Owner topics user:<id> are excluded: policies combine with OR, so a broad
+-- policy here would let any user join another user's DELETE topic. Those topics
+-- are governed only by tenant_owner_topic_select (apply_realtime_permissions.py).
 DO $$
 BEGIN
   IF to_regclass('realtime.messages') IS NOT NULL THEN
     DROP POLICY IF EXISTS poc_authenticated_private_read ON realtime.messages;
     CREATE POLICY poc_authenticated_private_read
       ON realtime.messages FOR SELECT TO authenticated
-      USING (extension IN ('broadcast', 'presence'));
+      USING (
+        extension IN ('broadcast', 'presence')
+        AND realtime.topic() NOT LIKE 'user:%'
+      );
 
     DROP POLICY IF EXISTS poc_authenticated_private_write ON realtime.messages;
     CREATE POLICY poc_authenticated_private_write
       ON realtime.messages FOR INSERT TO authenticated
-      WITH CHECK (extension IN ('broadcast', 'presence'));
+      WITH CHECK (
+        extension IN ('broadcast', 'presence')
+        AND realtime.topic() NOT LIKE 'user:%'
+      );
   END IF;
 END
 $$;

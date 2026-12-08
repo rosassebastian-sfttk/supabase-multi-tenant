@@ -575,18 +575,35 @@ async function verifyRealtimeCdcRlsBoundary() {
   )
   pass('Realtime CDC enforces RLS for UPDATE: unfiltered user A received its own UPDATE and did not receive user B\'s UPDATE')
 
-  // DELETE: the publication no longer streams DELETE events (see
-  // apply_realtime_permissions.py), because Realtime does not apply RLS to DELETE
-  // payloads. Neither user may receive a DELETE from the server.
-  const deleteReceivedA = []
+  // DELETE is not streamed through Postgres Changes (Realtime does not apply RLS
+  // to DELETE payloads). Instead, a trigger broadcasts each DELETE to the owner's
+  // private topic user:<owner_id>, and the realtime.messages policy restricts who
+  // can join that topic. Verify both paths.
+  const deletePostgresChangesA = []
   const deleteChannel = a.client.channel(`${runId}-delete`, {
     config: { postgres_changes_options: { wait: true, timeout: 12000 } },
   })
   deleteChannel.on('postgres_changes', {
     event: 'DELETE', schema: 'public', table: 'tenant_owned_records',
-  }, (payload) => deleteReceivedA.push(payload.old))
+  }, (payload) => deletePostgresChangesA.push(payload.old))
   channels.push(deleteChannel)
   await subscribeWithRetry(deleteChannel, 'unfiltered user A CDC DELETE channel')
+
+  const ownerDeleteReceivedA = []
+  const ownerDeleteReceivedB = []
+  const deleteTopicA = a.client.channel(`user:${a.user.id}`, {
+    config: { private: true, broadcast: { ack: false, self: false } },
+  })
+  deleteTopicA.on('broadcast', { event: 'DELETE' }, ({ payload }) => ownerDeleteReceivedA.push(payload))
+  channels.push(deleteTopicA)
+  await subscribeWithRetry(deleteTopicA, 'user A owner DELETE topic')
+
+  const deleteTopicB = clientB.channel(`user:${userB.id}`, {
+    config: { private: true, broadcast: { ack: false, self: false } },
+  })
+  deleteTopicB.on('broadcast', { event: 'DELETE' }, ({ payload }) => ownerDeleteReceivedB.push(payload))
+  channels.push(deleteTopicB)
+  await subscribeWithRetry(deleteTopicB, 'user B owner DELETE topic')
 
   const { data: ownDeleteA, error: ownDeleteInsertErrorA } = await a.client
     .from('tenant_owned_records')
@@ -599,10 +616,10 @@ async function verifyRealtimeCdcRlsBoundary() {
     .delete()
     .eq('id', ownDeleteA.id)
   assert(!ownDeleteErrorA, `User A CDC own delete failed: ${ownDeleteErrorA?.message}`)
-  const deleteProbeB = `delete-user-b-cdc-${runId}`
+
   const { data: deletedB, error: deleteInsertErrorB } = await clientB
     .from('tenant_owned_records')
-    .insert({ owner_id: userB.id, project_id: A.id, payload: deleteProbeB })
+    .insert({ owner_id: userB.id, project_id: A.id, payload: `delete-user-b-cdc-${runId}` })
     .select('id')
     .single()
   assert(!deleteInsertErrorB, `User B CDC DELETE setup insert failed: ${deleteInsertErrorB?.message}`)
@@ -613,12 +630,42 @@ async function verifyRealtimeCdcRlsBoundary() {
   assert(!deleteErrorB, `User B CDC delete failed: ${deleteErrorB?.message}`)
 
   await new Promise((resolvePromise) => setTimeout(resolvePromise, 3000))
-  const deleteLeakedToA = deleteReceivedA.some((row) => row.id === deletedB.id || row.id === ownDeleteA.id)
+
+  const postgresChangesDeleteLeaked = deletePostgresChangesA.length > 0
   assert(
-    !deleteLeakedToA,
-    'Realtime CDC DELETE leaked: user A received a DELETE payload from the server; DELETE must not be published',
+    !postgresChangesDeleteLeaked,
+    'Realtime Postgres Changes streamed a DELETE; DELETE must not be published through supabase_realtime',
   )
-  pass('Realtime CDC does not stream DELETE: user A received no DELETE payloads for its own or user B\'s rows')
+  pass('Postgres Changes does not stream DELETE for user A')
+
+  assert(
+    ownerDeleteReceivedA.some((row) => row.id === ownDeleteA.id),
+    'User A did not receive the broadcast DELETE for its own row on user:<A id>',
+  )
+  assert(
+    !ownerDeleteReceivedA.some((row) => row.id === deletedB.id),
+    'Broadcast DELETE leaked: user A received user B\'s DELETE on user:<A id>',
+  )
+  assert(
+    ownerDeleteReceivedB.some((row) => row.id === deletedB.id),
+    'User B did not receive the broadcast DELETE for its own row on user:<B id>',
+  )
+  assert(
+    !ownerDeleteReceivedB.some((row) => row.id === ownDeleteA.id),
+    'Broadcast DELETE leaked: user B received user A\'s DELETE on user:<B id>',
+  )
+  pass('Owner-scoped DELETE broadcast: each user receives only its own DELETE payloads')
+
+  // Users must not be able to join another user's DELETE topic.
+  const crossTopic = clientB.channel(`user:${a.user.id}`, {
+    config: { private: true, broadcast: { ack: false, self: false } },
+  })
+  channels.push(crossTopic)
+  const crossTopicJoined = await subscribe(crossTopic, 'user B cross-topic DELETE join')
+    .then(() => true)
+    .catch(() => false)
+  assert(!crossTopicJoined, 'User B joined user A\'s private DELETE topic; realtime.messages policy is not enforced')
+  pass('Private DELETE topic rejects a user joining another user\'s topic')
 }
 
 async function ensureBucket(admin, bucket, isPublic) {
