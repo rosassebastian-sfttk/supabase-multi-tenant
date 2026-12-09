@@ -14,7 +14,7 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from common import load_env
+from common import tenant_configs, tenant_env
 
 
 TENANTS = (
@@ -64,21 +64,22 @@ def api_request(method: str, path: str, env: dict[str, str], body: dict[str, Any
 
 def tenant_payload(tenant: dict[str, str], env: dict[str, str]) -> dict[str, Any]:
     suffix = tenant["suffix"]
+    prefix = tenant.get("tenant_prefix", f"TENANT_{suffix}")
     return {
         "tenant": {
-            "name": f"Project {suffix}",
+            "name": tenant.get("name", f"Project {suffix}"),
             "external_id": tenant["id"],
-            "jwt_secret": env[f"TENANT_{suffix}_JWT_SECRET"],
+            "jwt_secret": env[f"{prefix}_JWT_SECRET"],
             "max_concurrent_users": 100,
             "max_events_per_second": 1000,
             "extensions": [
                 {
                     "type": "postgres_cdc_rls",
                     "settings": {
-                        "db_name": env.get(f"TENANT_{suffix}_DB_NAME", tenant["db"]),
+                        "db_name": env.get(f"{prefix}_DB_NAME", tenant["db"]),
                         "db_host": tenant["host"],
                         "db_user": "supabase_admin",
-                        "db_password": env[f"TENANT_{suffix}_ADMIN_PASSWORD"],
+                        "db_password": env[f"{prefix}_ADMIN_PASSWORD"],
                         "db_port": "5432",
                         "region": "local",
                         "poll_interval_ms": 100,
@@ -107,12 +108,18 @@ def verify_tenant(tenant: dict[str, str], env: dict[str, str]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repeat", action="store_true", help="create/update both tenant configs twice")
+    parser.add_argument("--tenant-id", help="register only this project")
     args = parser.parse_args()
     try:
-        env = load_env()
+        tenants = tenant_configs(TENANTS)
+        if args.tenant_id:
+            tenants = [tenant for tenant in tenants if tenant["id"] == args.tenant_id]
+            if not tenants:
+                raise ValueError(f"Unknown project: {args.tenant_id}")
         rounds = 2 if args.repeat else 1
         for round_number in range(1, rounds + 1):
-            for tenant in TENANTS:
+            for tenant in tenants:
+                env = tenant_env(tenant)
                 status, _ = api_request("POST", "/api/tenants", env, tenant_payload(tenant, env))
                 if status not in (200, 201):
                     raise RuntimeError(f"Realtime tenant {tenant['id']} returned HTTP {status}")
