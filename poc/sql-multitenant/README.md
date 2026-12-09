@@ -1,6 +1,6 @@
 # Local two-project Supabase development stack
 
-This directory contains a reproducible Docker Compose environment for exercising two isolated Supabase projects behind one local HTTP gateway and one SQL pooler. It is a development proof of concept, not a production deployment or a complete implementation of the project's final service inventory.
+This directory contains a reproducible Docker Compose environment for exercising isolated Supabase projects behind one local HTTP gateway and one SQL pooler. Projects A and B are the fixed base; additional projects can be provisioned locally from the CLI. This is a development proof of concept, not a production deployment or a complete implementation of the project's final service inventory.
 
 ## Current implementation
 
@@ -44,6 +44,24 @@ Create a User with the Project's admin API, which listens on loopback only (`127
 Manage Users the same way: `PUT /admin/users/:id` changes the Role or bans a User, and `DELETE /admin/users/:id` removes one. Studio's Users page lists Users, but its create, delete, ban, MFA, invite, magic link, recover and OTP actions do not work here: Studio reaches Auth through the gateway, which does not route `/auth/v1/admin` or those paths (ADR 0006). Use the admin API instead.
 
 To sign in with supabase-js, use one client per Project with that Project's generated anon key:
+### Create an additional local project
+
+After initializing `.env.dev`, create a project without editing the Compose or Envoy files by hand:
+
+```sh
+python3 scripts/projects.py create --id poc-c --name "Project C"
+python3 scripts/projects.py list
+python3 scripts/projects.py status --id poc-c
+python3 scripts/projects.py verify --id poc-c
+```
+
+Project IDs use lowercase letters and numbers separated by single hyphens, up to 48 characters. The existing `poc-a` and `poc-b` IDs are reserved. A repeated `create` with the same ID and name resumes incomplete provisioning or re-verifies a ready project; a different name is rejected. The catalog records completed steps and the last error so a failed attempt can be retried. Projects in a failed state are not published by Envoy.
+
+The CLI creates project-specific PostgreSQL, Auth, REST, postgres-meta, Edge Runtime, and Studio services. Supavisor, Storage, Realtime, Envoy, imgproxy, and RustFS remain shared, matching the current PoC architecture. Local `.projects/catalog.sqlite3`, credential files, generated service environment files, Compose configuration, and Envoy configuration are kept out of Git. The catalog and credential files use owner-only permissions; service environment files are also owner-only. `.env.dev` continues to hold shared and A/B settings and is not rewritten when adding a project. The CLI prints the public anon key and API/Studio URLs after success; service-role keys, JWT secrets, and database passwords remain in private local files.
+
+`./scripts/full-stack.sh up`, `ps`, and `verify` include catalog projects. `verify` checks each dynamic project's SQL credentials, Auth/REST boundaries, GraphQL, pgvector, same-topic Realtime isolation, Storage, Edge Function, Studio/meta routing, and database/Auth/Storage availability after a PostgreSQL restart. `down` removes this Compose stack's containers and network but retains its named volumes, catalog, and project credentials. Project deletion, suspension, credential rotation, and an authenticated admin API or portal are not implemented.
+
+Use one Supabase client and one generated anon/publishable key for each project:
 
 ```ts
 import { createClient } from '@supabase/supabase-js'
@@ -107,8 +125,15 @@ The check scripts exit non-zero on a failed assertion. `verify` runs the SQL PoC
 ## Scope still open
 
 Passing these tests validates this A/B local base and only the behaviors listed above. It does not complete the final all-services acceptance criteria. Roles are not yet enforced on Realtime or Edge Functions. Storage follows the same split as the database (ADR 0003): a `viewer` token reads objects and its writes are refused by a table GRANT, an `editor` token reads and uploads, and a token for one Project does not work in the other. Inside a Project, objects and the fixture records are private to their owner, with no per-bucket or per-prefix rules: an `editor` manages their own and a `viewer` only reads their own. To give an object to a `viewer`, an administrator uploads it with the `service_role` key and sets `storage.objects.owner_id` by SQL. Realtime and Edge Functions are only checked for refusing a token from the other Project. The `service_role` and anon keys keep working as before. In particular, the repository still needs a versioned inventory and acceptance matrix for Cron, Queues, logging/observability, and any other capabilities enabled by the selected fork; full Storage signed URL, replacement, deletion, and policy cases; private Realtime channel authorization and reconnection; Auth email/recovery/provider flows; managed Edge Function upload, per-project secret lifecycle, and update flow; admin authorization and project lifecycle; broad Studio authorization; and a clean-install export/restore proof including users, roles, extensions, functions, and Storage objects.
+On 1 December 2026, the dynamic `poc-c` project was created from the CLI, verified again on a repeated invocation, and passed the full-stack suite with A/B. The suite checks C's SQL session and transaction routing, crossed credential rejection, Auth and user-scoped RLS, cross-project Auth/REST rejection, REST/GraphQL/pgvector, same-topic Realtime Broadcast isolation across A/B/C, Storage object separation and authenticated-user access, an Edge Function, Studio/meta health, blocked public admin routes, and persistence after a PostgreSQL restart. Repeating creation retained the same public-key fingerprint. A controlled failure before Docker startup was recorded in the catalog, and retry completed successfully.
 
-The current `tenant-probe` Edge Function is a test fixture. The two tenants are provisioned by scripts rather than a dynamic management service. The RLS tables are fixtures, not a claim that every future application table will automatically have safe policies. The stack has not been tested in Minikube or deployed to an external cluster. No cluster-specific configuration or credentials belong in this directory.
+The check scripts exit non-zero on a failed assertion. `verify` runs the SQL PoC verification plus service checks and database restart/persistence checks, then verifies every catalog project. It is a local functional suite, not load testing or security certification.
+
+## Scope still open
+
+Passing these tests validates the local A/B base and dynamic C only for the behaviors listed above. It does not complete the final all-services acceptance criteria. In particular, the repository still needs a versioned inventory and acceptance matrix for Cron, Queues, logging/observability, and any other capabilities enabled by the selected fork; full Storage signed URL, replacement, deletion, and policy cases; private Realtime channel authorization and reconnection; Auth email/recovery/provider flows; managed Edge Function upload, per-project secret lifecycle, and update flow; authenticated admin authorization and project lifecycle; broad Studio authorization; and a clean-install export/restore proof including users, roles, extensions, functions, and Storage objects.
+
+The current `tenant-probe` Edge Function is a test fixture. Additional local tenants are provisioned by a trusted operator CLI, not a network-accessible management service with administrator authentication. The RLS tables and Storage policy are test fixtures, not a claim that every future application table or bucket will automatically have safe policies. The stack has not been tested in Minikube or deployed to an external cluster. No cluster-specific configuration or credentials belong in this directory.
 
 ## Directory map
 
@@ -117,5 +142,6 @@ The current `tenant-probe` Edge Function is a test fixture. The two tenants are 
 - `init/`: database bootstrap and project-specific test fixtures; `roles-viewer-editor.sql` (per-Project `viewer` and `editor` setup).
 - `envoy/multitenant.yaml`: exact-host HTTP/WebSocket routes (one host per Project) and default-deny behavior.
 - `functions/tenant-probe/`: project-specific Edge Function fixture.
+- `scripts/projects.py`, `scripts/project_registry.py`, and `scripts/project_compose.py`: local project catalog, credential references, and generated per-project Compose/Envoy configuration.
 - `scripts/register_*.py`: idempotent local Supavisor, Storage, and Realtime tenant registration.
-- `scripts/verify.py` and `scripts/verify_services.mjs`: SQL and service-level integration checks.
+- `scripts/verify.py`, `scripts/verify_services.mjs`, and `scripts/verify_project*`: SQL and service-level integration checks for the base and catalog projects.

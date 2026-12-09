@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import subprocess
 
@@ -62,7 +63,13 @@ NOTIFY pgrst, 'reload schema';
 """
 
 
-def apply_sql(service: str, database: str, sql: str, user: str = "postgres") -> None:
+def apply_sql(
+    service: str,
+    database: str,
+    sql: str,
+    user: str = "postgres",
+    variables: dict[str, str] | None = None,
+) -> None:
     command = [
         "docker",
         "compose",
@@ -78,6 +85,9 @@ def apply_sql(service: str, database: str, sql: str, user: str = "postgres") -> 
         "-X",
         "--set=ON_ERROR_STOP=1",
     ]
+    for key, value in (variables or {}).items():
+        command.append(f"--set={key}={value}")
+    command.append("--file=-")
     result = subprocess.run(command, cwd=PROJECT_DIR, input=sql, capture_output=True, text=True, timeout=45)
     require_compose_success(result, f"preparing project fixtures in {service}")
 
@@ -110,6 +120,22 @@ def main() -> int:
                 user="supabase_admin",
             )
             print(f"PASS: project, owner-scoped RLS, and Realtime fixtures installed in {database}")
+        if os.environ.get("POC_STACK") == "full":
+            from project_registry import list_projects
+
+            fixture_sql = (PROJECT_DIR / "init" / "project-test-fixtures.sql").read_text(encoding="utf-8")
+            storage_policy_sql = (PROJECT_DIR / "init" / "project-storage-test-policy.sql").read_text(encoding="utf-8")
+            for project in list_projects():
+                config = project["service_names"]
+                marker = "PROJECT_" + project["id"].replace("-", "_").upper() + "_ONLY"
+                apply_sql(
+                    config["postgres"],
+                    "postgres",
+                    fixture_sql,
+                    {"project_id": project["id"], "marker": marker, "embedding": "[0,0,1]"},
+                )
+                apply_sql(config["postgres"], "postgres", storage_policy_sql)
+                print(f"PASS: test-only GraphQL, pgvector, RLS, and Realtime fixtures installed for {project['id']}")
         return 0
     except Exception as error:
         print(f"FAIL: {error}", file=sys.stderr)
