@@ -132,7 +132,7 @@ def main() -> int:
                     config["postgres"],
                     "postgres",
                     fixture_sql,
-                    {"project_id": project["id"], "marker": marker, "embedding": "[0,0,1]"},
+                    variables={"project_id": project["id"], "marker": marker, "embedding": "[0,0,1]"},
                 )
                 apply_sql(config["postgres"], "postgres", storage_policy_sql)
                 print(f"PASS: test-only GraphQL, pgvector, RLS, and Realtime fixtures installed for {project['id']}")

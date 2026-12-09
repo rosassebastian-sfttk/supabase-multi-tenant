@@ -44,6 +44,16 @@ Create a User with the Project's admin API, which listens on loopback only (`127
 Manage Users the same way: `PUT /admin/users/:id` changes the Role or bans a User, and `DELETE /admin/users/:id` removes one. Studio's Users page lists Users, but its create, delete, ban, MFA, invite, magic link, recover and OTP actions do not work here: Studio reaches Auth through the gateway, which does not route `/auth/v1/admin` or those paths (ADR 0006). Use the admin API instead.
 
 To sign in with supabase-js, use one client per Project with that Project's generated anon key:
+
+```ts
+import { createClient } from '@supabase/supabase-js'
+
+const supabaseA = createClient('http://poc-a.localhost:18000', '<TENANT_A_ANON_KEY>')
+const { data, error } = await supabaseA.auth.signInWithPassword({ email, password })
+```
+
+A Role change or a ban applies at the next token refresh; a token already issued stays valid until it expires. The same email in A and B is two unrelated Users, and a token or refresh token from one Project is refused by the other.
+
 ### Create an additional local project
 
 After initializing `.env.dev`, create a project without editing the Compose or Envoy files by hand:
@@ -60,17 +70,6 @@ Project IDs use lowercase letters and numbers separated by single hyphens, up to
 The CLI creates project-specific PostgreSQL, Auth, REST, postgres-meta, Edge Runtime, and Studio services. Supavisor, Storage, Realtime, Envoy, imgproxy, and RustFS remain shared, matching the current PoC architecture. Local `.projects/catalog.sqlite3`, credential files, generated service environment files, Compose configuration, and Envoy configuration are kept out of Git. The catalog and credential files use owner-only permissions; service environment files are also owner-only. `.env.dev` continues to hold shared and A/B settings and is not rewritten when adding a project. The CLI prints the public anon key and API/Studio URLs after success; service-role keys, JWT secrets, and database passwords remain in private local files.
 
 `./scripts/full-stack.sh up`, `ps`, and `verify` include catalog projects. `verify` checks each dynamic project's SQL credentials, Auth/REST boundaries, GraphQL, pgvector, same-topic Realtime isolation, Storage, Edge Function, Studio/meta routing, and database/Auth/Storage availability after a PostgreSQL restart. `down` removes this Compose stack's containers and network but retains its named volumes, catalog, and project credentials. Project deletion, suspension, credential rotation, and an authenticated admin API or portal are not implemented.
-
-Use one Supabase client and one generated anon/publishable key for each project:
-
-```ts
-import { createClient } from '@supabase/supabase-js'
-
-const supabaseA = createClient('http://poc-a.localhost:18000', '<TENANT_A_ANON_KEY>')
-const { data, error } = await supabaseA.auth.signInWithPassword({ email, password })
-```
-
-A Role change or a ban applies at the next token refresh; a token already issued stays valid until it expires. The same email in A and B is two unrelated Users, and a token or refresh token from one Project is refused by the other.
 
 ### Viewer and editor in a Project
 
@@ -120,18 +119,13 @@ A successful run checks:
 - Project-specific Edge Function invocation, each querying its assigned REST/Postgres project; cross-project JWT rejection; Studio health; and denial of internal Realtime, Storage, and postgres-meta routes through the public gateway.
 - A/B project marker, Auth health, and Storage object availability after restarting both project PostgreSQL containers.
 
-The check scripts exit non-zero on a failed assertion. `verify` runs the SQL PoC verification, the service checks, and database restart/persistence checks. It is a local functional suite, not load testing or security certification.
-
-## Scope still open
-
-Passing these tests validates this A/B local base and only the behaviors listed above. It does not complete the final all-services acceptance criteria. Roles are not yet enforced on Realtime or Edge Functions. Storage follows the same split as the database (ADR 0003): a `viewer` token reads objects and its writes are refused by a table GRANT, an `editor` token reads and uploads, and a token for one Project does not work in the other. Inside a Project, objects and the fixture records are private to their owner, with no per-bucket or per-prefix rules: an `editor` manages their own and a `viewer` only reads their own. To give an object to a `viewer`, an administrator uploads it with the `service_role` key and sets `storage.objects.owner_id` by SQL. Realtime and Edge Functions are only checked for refusing a token from the other Project. The `service_role` and anon keys keep working as before. In particular, the repository still needs a versioned inventory and acceptance matrix for Cron, Queues, logging/observability, and any other capabilities enabled by the selected fork; full Storage signed URL, replacement, deletion, and policy cases; private Realtime channel authorization and reconnection; Auth email/recovery/provider flows; managed Edge Function upload, per-project secret lifecycle, and update flow; admin authorization and project lifecycle; broad Studio authorization; and a clean-install export/restore proof including users, roles, extensions, functions, and Storage objects.
 On 1 December 2026, the dynamic `poc-c` project was created from the CLI, verified again on a repeated invocation, and passed the full-stack suite with A/B. The suite checks C's SQL session and transaction routing, crossed credential rejection, Auth and user-scoped RLS, cross-project Auth/REST rejection, REST/GraphQL/pgvector, same-topic Realtime Broadcast isolation across A/B/C, Storage object separation and authenticated-user access, an Edge Function, Studio/meta health, blocked public admin routes, and persistence after a PostgreSQL restart. Repeating creation retained the same public-key fingerprint. A controlled failure before Docker startup was recorded in the catalog, and retry completed successfully.
 
 The check scripts exit non-zero on a failed assertion. `verify` runs the SQL PoC verification plus service checks and database restart/persistence checks, then verifies every catalog project. It is a local functional suite, not load testing or security certification.
 
 ## Scope still open
 
-Passing these tests validates the local A/B base and dynamic C only for the behaviors listed above. It does not complete the final all-services acceptance criteria. In particular, the repository still needs a versioned inventory and acceptance matrix for Cron, Queues, logging/observability, and any other capabilities enabled by the selected fork; full Storage signed URL, replacement, deletion, and policy cases; private Realtime channel authorization and reconnection; Auth email/recovery/provider flows; managed Edge Function upload, per-project secret lifecycle, and update flow; authenticated admin authorization and project lifecycle; broad Studio authorization; and a clean-install export/restore proof including users, roles, extensions, functions, and Storage objects.
+Passing these tests validates the local A/B base and dynamic C only for the behaviors listed above. It does not complete the final all-services acceptance criteria. Roles are not yet enforced on Realtime or Edge Functions. Storage follows the same split as the database (ADR 0003): a `viewer` token reads objects and its writes are refused by a table GRANT, an `editor` token reads and uploads, and a token for one Project does not work in the other. Inside a Project, objects and the fixture records are private to their owner, with no per-bucket or per-prefix rules: an `editor` manages their own and a `viewer` only reads their own. To give an object to a `viewer`, an administrator uploads it with the `service_role` key and sets `storage.objects.owner_id` by SQL. Realtime and Edge Functions are only checked for refusing a token from the other Project. The `service_role` and anon keys keep working as before. Projects created with `scripts/projects.py` do not yet have the per-Project login, the `viewer` and `editor` Roles, or owner-only records and objects; those apply to A and B. In particular, the repository still needs a versioned inventory and acceptance matrix for Cron, Queues, logging/observability, and any other capabilities enabled by the selected fork; full Storage signed URL, replacement, deletion, and policy cases; private Realtime channel authorization and reconnection; Auth email/recovery/provider flows; managed Edge Function upload, per-project secret lifecycle, and update flow; authenticated admin authorization and project lifecycle; broad Studio authorization; and a clean-install export/restore proof including users, roles, extensions, functions, and Storage objects.
 
 The current `tenant-probe` Edge Function is a test fixture. Additional local tenants are provisioned by a trusted operator CLI, not a network-accessible management service with administrator authentication. The RLS tables and Storage policy are test fixtures, not a claim that every future application table or bucket will automatically have safe policies. The stack has not been tested in Minikube or deployed to an external cluster. No cluster-specific configuration or credentials belong in this directory.
 

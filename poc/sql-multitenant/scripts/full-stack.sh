@@ -106,7 +106,7 @@ case "${1:-help}" in
     POC_STACK=full python3 scripts/register_storage_tenants.py --repeat
     POC_STACK=full python3 scripts/register_realtime_tenants.py --repeat
     POC_STACK=full python3 scripts/prepare_test_fixtures.py
-    compose up -d --wait api-gw
+    compose up -d --wait --no-deps --force-recreate api-gw
     echo "PASS: Project A and B services are running"
     echo "Project A API: http://poc-a.localhost:18000"
     echo "Project B API: http://poc-b.localhost:18000"
