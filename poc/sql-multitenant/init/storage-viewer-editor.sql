@@ -7,6 +7,10 @@ GRANT INSERT, UPDATE, DELETE ON storage.objects TO editor;
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON storage.buckets FROM editor;
 
 -- Grants alone are not enough: both tables have RLS on and no policy lets these Roles in.
+DROP POLICY IF EXISTS project_user_storage_insert ON storage.objects;
+DROP POLICY IF EXISTS project_user_storage_select ON storage.objects;
+DROP POLICY IF EXISTS project_user_storage_delete ON storage.objects;
+
 DROP POLICY IF EXISTS member_read_objects ON storage.objects;
 CREATE POLICY member_read_objects ON storage.objects FOR SELECT TO viewer, editor
   USING (owner_id = (SELECT auth.uid())::text);

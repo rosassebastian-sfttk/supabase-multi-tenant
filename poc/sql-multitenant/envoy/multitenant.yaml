@@ -102,7 +102,7 @@ static_resources:
                         - name: project_a_auth
                           match:
                             safe_regex:
-                              regex: '/auth/v1/(token|user|logout)'
+                              regex: '/auth/v1/(token|user|logout|signup|admin/users(/[^/]+)?)'
                           route:
                             cluster: auth_a
                             regex_rewrite:
@@ -175,7 +175,7 @@ static_resources:
                         - name: project_b_auth
                           match:
                             safe_regex:
-                              regex: '/auth/v1/(token|user|logout)'
+                              regex: '/auth/v1/(token|user|logout|signup|admin/users(/[^/]+)?)'
                           route:
                             cluster: auth_b
                             regex_rewrite:

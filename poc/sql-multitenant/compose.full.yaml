@@ -231,7 +231,7 @@ services:
       GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${TENANT_A_ADMIN_PASSWORD}@postgres-a:5432/${TENANT_A_DB_NAME:-postgres}
       GOTRUE_SITE_URL: http://poc-a.localhost:${API_GW_PORT}
       GOTRUE_URI_ALLOW_LIST: http://poc-a.localhost:${API_GW_PORT},http://localhost:18010
-      GOTRUE_DISABLE_SIGNUP: 'true'
+      GOTRUE_DISABLE_SIGNUP: 'false'
       GOTRUE_JWT_ADMIN_ROLES: service_role
       GOTRUE_JWT_AUD: authenticated
       GOTRUE_JWT_DEFAULT_GROUP_NAME: viewer
@@ -271,7 +271,7 @@ services:
       GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${TENANT_B_ADMIN_PASSWORD}@postgres-b:5432/${TENANT_B_DB_NAME:-postgres}
       GOTRUE_SITE_URL: http://poc-b.localhost:${API_GW_PORT}
       GOTRUE_URI_ALLOW_LIST: http://poc-b.localhost:${API_GW_PORT},http://localhost:18020
-      GOTRUE_DISABLE_SIGNUP: 'true'
+      GOTRUE_DISABLE_SIGNUP: 'false'
       GOTRUE_JWT_ADMIN_ROLES: service_role
       GOTRUE_JWT_AUD: authenticated
       GOTRUE_JWT_DEFAULT_GROUP_NAME: viewer

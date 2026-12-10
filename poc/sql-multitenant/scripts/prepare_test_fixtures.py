@@ -101,16 +101,13 @@ def main() -> int:
             ("postgres-a", env.get("TENANT_A_DB_NAME", "project_a"), "a"),
             ("postgres-b", env.get("TENANT_B_DB_NAME", "project_b"), "b"),
         )
-        for service, database, suffix in tenants:
-            apply_sql(service, database, (PROJECT_DIR / "init" / "roles-viewer-editor.sql").read_text(encoding="utf-8"))
-            project_sql = (PROJECT_DIR / "init" / f"full-stack-project-{suffix}.sql").read_text(encoding="utf-8")
-            apply_sql(service, database, project_sql)
-            apply_sql(
-                service,
-                database,
-                (PROJECT_DIR / "init" / "storage-viewer-editor.sql").read_text(encoding="utf-8"),
-                user="supabase_admin",
-            )
+        roles_sql = (PROJECT_DIR / "init" / "roles-viewer-editor.sql").read_text(encoding="utf-8")
+        storage_sql = (PROJECT_DIR / "init" / "storage-viewer-editor.sql").read_text(encoding="utf-8")
+
+        def install(service: str, database: str, project_sql: str, variables: dict[str, str] | None = None) -> None:
+            apply_sql(service, database, roles_sql)
+            apply_sql(service, database, project_sql, variables=variables)
+            apply_sql(service, database, storage_sql, user="supabase_admin")
             apply_sql(service, database, SQL)
             # Users created before Projects had their own login must not keep write access.
             apply_sql(
@@ -119,22 +116,23 @@ def main() -> int:
                 "UPDATE auth.users SET role = 'viewer' WHERE role = 'authenticated';",
                 user="supabase_admin",
             )
+
+        for service, database, suffix in tenants:
+            project_sql = (PROJECT_DIR / "init" / f"full-stack-project-{suffix}.sql").read_text(encoding="utf-8")
+            install(service, database, project_sql)
             print(f"PASS: project, owner-scoped RLS, and Realtime fixtures installed in {database}")
         if os.environ.get("POC_STACK") == "full":
             from project_registry import list_projects
 
             fixture_sql = (PROJECT_DIR / "init" / "project-test-fixtures.sql").read_text(encoding="utf-8")
-            storage_policy_sql = (PROJECT_DIR / "init" / "project-storage-test-policy.sql").read_text(encoding="utf-8")
             for project in list_projects():
-                config = project["service_names"]
                 marker = "PROJECT_" + project["id"].replace("-", "_").upper() + "_ONLY"
-                apply_sql(
-                    config["postgres"],
+                install(
+                    project["service_names"]["postgres"],
                     "postgres",
                     fixture_sql,
                     variables={"project_id": project["id"], "marker": marker, "embedding": "[0,0,1]"},
                 )
-                apply_sql(config["postgres"], "postgres", storage_policy_sql)
                 print(f"PASS: test-only GraphQL, pgvector, RLS, and Realtime fixtures installed for {project['id']}")
         return 0
     except Exception as error:

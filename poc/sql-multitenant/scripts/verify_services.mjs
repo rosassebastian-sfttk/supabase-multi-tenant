@@ -204,30 +204,41 @@ function internalAuth(tenant, path, headers = []) {
   return JSON.parse(execFileSync('docker', args, { cwd: projectDir, encoding: 'utf8' }))
 }
 
-async function verifyProjectAdminPathsClosed() {
+async function verifyProjectSignupAndAdminPaths() {
   for (const tenant of [A, B]) {
-    for (const path of ['/auth/v1/signup', '/auth/v1/admin/users', '/auth/v1/health']) {
-      const response = await fetch(`${tenant.base}${path}`, {
-        method: 'POST',
-        headers: { apikey: tenant.anonKey },
-      })
+    const hidden = await fetch(`${tenant.base}/auth/v1/health`, {
+      headers: { apikey: tenant.anonKey },
+    })
+    assert(hidden.status === 404, `${tenant.id} gateway served /auth/v1/health`)
+
+    for (const headers of [{}, { authorization: `Bearer ${tenant.anonKey}` }]) {
+      const response = await fetch(`${tenant.base}/auth/v1/admin/users`, { headers })
       assert(
-        response.status === 404,
-        `${tenant.id} gateway served ${path} (status ${response.status})`
+        [401, 403].includes(response.status),
+        `${tenant.id} admin API answered ${response.status} without the service_role key`
       )
     }
-    assert(
-      internalAuth(tenant, '/settings').disable_signup === true,
-      `${tenant.id} GoTrue signup is not disabled`
-    )
-    const admin = internalAuth(tenant, '/admin/users?per_page=1', [
-      `Authorization: Bearer ${tenant.serviceKey}`,
-    ])
-    assert(Array.isArray(admin.users), `${tenant.id} internal admin API did not answer`)
+
+    // A caller cannot pick their own Role at signup.
+    const { response, body } = await responseJson(`${tenant.base}/auth/v1/signup`, {
+      method: 'POST',
+      headers: { apikey: tenant.anonKey, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        email: `signup-${randomUUID()}@example.test`,
+        password: randomBytes(12).toString('hex'),
+        role: 'editor',
+      }),
+    })
+    assert(response.ok, `${tenant.id} signup failed (status ${response.status})`)
+    testUsers.push({ tenant, id: body.user.id })
+    assert(body.user.role === 'viewer', `${tenant.id} signup gave role ${body.user.role}`)
+
+    const byId = await fetch(`${tenant.base}/auth/v1/admin/users/${body.user.id}`, {
+      headers: { authorization: `Bearer ${tenant.serviceKey}` },
+    })
+    assert(byId.status === 200, `${tenant.id} gateway admin lookup answered ${byId.status}`)
   }
-  pass(
-    'Project signup is disabled, signup/admin/health return 404 on Project hosts, and internal GoTrue admin still works'
-  )
+  pass('Signup creates a viewer, and the admin API refuses callers without the service_role key')
 }
 
 function authAdmin(tenant, method, path, payload) {
@@ -1532,7 +1543,7 @@ try {
     await verifyPersistence()
   } else {
     await assertIdentityRows()
-    await verifyProjectAdminPathsClosed()
+    await verifyProjectSignupAndAdminPaths()
     await verifyProjectLogin()
     await verifyProjectIsolation()
     await verifyAccessChanges()
