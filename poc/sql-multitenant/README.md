@@ -6,34 +6,54 @@ This directory contains a reproducible Docker Compose environment for exercising
 
 Project A and project B each have a dedicated Supabase PostgreSQL container, GoTrue Auth, PostgREST, postgres-meta, Studio, and Edge Runtime. Envoy, Supavisor, Realtime, Storage API, imgproxy, and RustFS are shared. Storage metadata and Realtime tenant configuration use separate internal control databases; project files live in RustFS under Storage-managed tenant paths. The SQL database in each dedicated project container is named `postgres`.
 
-| Component | Image pinned in `.env.full.example` | Local exposure |
-| --- | --- | --- |
-| PostgreSQL | `supabase/postgres:17.6.1.136` | Internal to the Compose network |
-| Supavisor | `supabase/supavisor:2.9.13` | Session `127.0.0.1:25432`, transaction `127.0.0.1:26543`, admin API `127.0.0.1:24000` |
-| GoTrue | `supabase/gotrue:v2.197.0` | Routed by Envoy |
-| PostgREST | `postgrest/postgrest:v14.18` | Routed by Envoy |
-| Realtime | `supabase/realtime:v2.148.3` | Routed by Envoy; local admin API `127.0.0.1:14001` |
-| Storage API | `supabase/storage-api:v1.89.12` | Routed by Envoy; local admin API `127.0.0.1:18001` |
-| imgproxy | `darthsim/imgproxy:v4.0.21` | Internal to the Compose network |
-| postgres-meta | `supabase/postgres-meta:v0.100.0` | Internal to the Compose network, one per project |
-| Edge Runtime | `supabase/edge-runtime:v1.77.9` | Routed by Envoy, one per project |
-| Studio | `supabase/studio:2026.11.02-sha-a05e7ec` | `127.0.0.1:18010` (A), `127.0.0.1:18020` (B) |
-| Envoy | `envoyproxy/envoy:v1.39.6` | `127.0.0.1:18000` |
-| RustFS | `rustfs/rustfs:1.0.4` | S3 API `127.0.0.1:29000` |
-| Internal PostgreSQL | `postgres:17.6-alpine` | No host ports |
+Authentication is independent for each Project. There is no central login or shared identity service. Each Project's GoTrue holds its own Users, passwords and signing keys, so Projects share no credentials and B refuses tokens issued by A. A User's Role is `viewer` or `editor`: GoTrue stores it on the User and puts it in the token's `role` claim, and each Project's database enforces it with its own `viewer` and `editor` Postgres roles.
+
+| Component           | Image pinned in `.env.full.example`      | Local exposure                                                                                            |
+| ------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| PostgreSQL          | `supabase/postgres:17.6.1.136`           | Internal to the Compose network                                                                           |
+| Supavisor           | `supabase/supavisor:2.9.13`              | Session `127.0.0.1:25432`, transaction `127.0.0.1:26543`, admin API `127.0.0.1:24000`                     |
+| GoTrue              | `supabase/gotrue:v2.197.0`               | One per Project; signup and login routed by Envoy; admin listeners on `127.0.0.1:18031` (A) and `127.0.0.1:18032` (B) |
+| PostgREST           | `postgrest/postgrest:v14.18`             | Routed by Envoy                                                                                           |
+| Realtime            | `supabase/realtime:v2.148.3`             | Routed by Envoy; local admin API `127.0.0.1:14001`                                                        |
+| Storage API         | `supabase/storage-api:v1.89.12`          | Routed by Envoy; local admin API `127.0.0.1:18001`                                                        |
+| imgproxy            | `darthsim/imgproxy:v4.0.21`              | Internal to the Compose network                                                                           |
+| postgres-meta       | `supabase/postgres-meta:v0.100.0`        | Internal to the Compose network, one per project                                                          |
+| Edge Runtime        | `supabase/edge-runtime:v1.77.9`          | Routed by Envoy, one per project                                                                          |
+| Studio              | `supabase/studio:2026.11.02-sha-a05e7ec` | `127.0.0.1:18010` (A), `127.0.0.1:18020` (B)                                                              |
+| Envoy               | `envoyproxy/envoy:v1.39.6`               | `127.0.0.1:18000`                                                                                         |
+| RustFS              | `rustfs/rustfs:1.0.4`                    | S3 API `127.0.0.1:29000`                                                                                  |
+| Internal PostgreSQL | `postgres:17.6-alpine`                   | No host ports                                                                                             |
 
 Tags are explicitly pinned for repeatable local development. Review compatibility and release notes before changing them together. `.env.dev` contains generated credentials and stays outside Git.
 
 ## Local contracts
 
-The gateway selects a project from the exact request authority:
+The gateway selects a project from the exact request hostname:
 
-| Project | API base URL | Studio |
-| --- | --- | --- |
+| Host        | API base URL                   | Studio                   |
+| ----------- | ------------------------------ | ------------------------ |
 | A (`poc-a`) | `http://poc-a.localhost:18000` | `http://127.0.0.1:18010` |
 | B (`poc-b`) | `http://poc-b.localhost:18000` | `http://127.0.0.1:18020` |
 
-The local API paths are `/auth/v1`, `/rest/v1`, `/graphql/v1`, `/storage/v1`, `/realtime/v1`, and `/functions/v1`. Realtime WebSocket upgrades use the same project-specific host. Unknown hosts, unconfigured paths, and public paths to service administration endpoints fail closed. Envoy overwrites the forwarded-host value from the validated authority; the storage test includes a client-supplied forwarded-host attempt.
+The Project API paths are `/rest/v1`, `/graphql/v1`, `/storage/v1`, `/realtime/v1`, and `/functions/v1`. On A and B, Envoy routes `/auth/v1/signup`, `/token`, `/user`, `/logout`, `/admin/users`, and `/admin/users/:id` to that Project's GoTrue. The admin user-management endpoints require that Project's `service_role` key. The CLI-generated Project route forwards `/auth/v1/` to that Project's GoTrue. Unsupported Auth paths on A and B, unknown hosts, and direct internal service-administration paths fail closed. Realtime WebSocket upgrades use the same project-specific host. Envoy overwrites the forwarded-host value from the validated authority; the storage test includes a client-supplied forwarded-host attempt.
+
+### Project login
+
+Users can register independently on each Project host with `supabase.auth.signUp`. A new account receives the `viewer` role, even if the signup request includes a different role. To create or promote an `editor`, use that Project's Auth admin API with its `service_role` key. The loopback admin listeners are `127.0.0.1:18031` for A and `127.0.0.1:18032` for B. The gateway also routes `POST /auth/v1/admin/users` and `PUT` or `DELETE /auth/v1/admin/users/:id`; these requests still require the Project's `service_role` key. Access tokens last 5 minutes.
+
+Manage Users through the same Project's Auth admin API. `PUT /admin/users/:id` changes the Role or bans a User, and `DELETE /admin/users/:id` removes one. Studio's Users page lists Users, but its create, delete, ban, MFA, invite, magic link, recover and OTP actions are not covered by this PoC. Use the admin API for user creation and role changes.
+
+To sign in with supabase-js, use one client per Project with that Project's generated anon key:
+
+```ts
+import { createClient } from '@supabase/supabase-js'
+
+const supabaseA = createClient('http://poc-a.localhost:18000', '<TENANT_A_ANON_KEY>')
+const { data: signup, error: signupError } = await supabaseA.auth.signUp({ email, password })
+const { data, error } = await supabaseA.auth.signInWithPassword({ email, password })
+```
+
+A Role change or a ban applies at the next token refresh; a token already issued stays valid until it expires. The same email in A and B is two unrelated Users, and a token or refresh token from one Project is refused by the other.
 
 ### Create an additional local project
 
@@ -48,18 +68,13 @@ python3 scripts/projects.py verify --id poc-c
 
 Project IDs use lowercase letters and numbers separated by single hyphens, up to 48 characters. The existing `poc-a` and `poc-b` IDs are reserved. A repeated `create` with the same ID and name resumes incomplete provisioning or re-verifies a ready project; a different name is rejected. The catalog records completed steps and the last error so a failed attempt can be retried. Projects in a failed state are not published by Envoy.
 
-The CLI creates project-specific PostgreSQL, Auth, REST, postgres-meta, Edge Runtime, and Studio services. Supavisor, Storage, Realtime, Envoy, imgproxy, and RustFS remain shared, matching the current PoC architecture. Local `.projects/catalog.sqlite3`, credential files, generated service environment files, Compose configuration, and Envoy configuration are kept out of Git. The catalog and credential files use owner-only permissions; service environment files are also owner-only. `.env.dev` continues to hold shared and A/B settings and is not rewritten when adding a project. The CLI prints the public anon key and API/Studio URLs after success; service-role keys, JWT secrets, and database passwords remain in private local files.
+The CLI creates project-specific PostgreSQL, Auth, REST, postgres-meta, Edge Runtime, and Studio services. It also installs the same `viewer` and `editor` roles and owner-scoped record and Storage policies used by A and B. Supavisor, Storage, Realtime, Envoy, imgproxy, and RustFS remain shared, matching the current PoC architecture. Local `.projects/catalog.sqlite3`, credential files, generated service environment files, Compose configuration, and Envoy configuration are kept out of Git. The catalog and credential files use owner-only permissions; service environment files are also owner-only. `.env.dev` continues to hold shared and A/B settings and is not rewritten when adding a project. The CLI prints the public anon key and API/Studio URLs after success; service-role keys, JWT secrets, and database passwords remain in private local files.
 
 `./scripts/full-stack.sh up`, `ps`, and `verify` include catalog projects. `verify` checks each dynamic project's SQL credentials, Auth/REST boundaries, GraphQL, pgvector, same-topic Realtime isolation, Storage, Edge Function, Studio/meta routing, and database/Auth/Storage availability after a PostgreSQL restart. `down` removes this Compose stack's containers and network but retains its named volumes, catalog, and project credentials. Project deletion, suspension, credential rotation, and an authenticated admin API or portal are not implemented.
 
-Use one Supabase client and one generated anon/publishable key for each project:
+### Viewer and editor in a Project
 
-```ts
-import { createClient } from '@supabase/supabase-js'
-
-const supabaseA = createClient('http://poc-a.localhost:18000', '<TENANT_A_ANON_KEY>')
-const supabaseB = createClient('http://poc-b.localhost:18000', '<TENANT_B_ANON_KEY>')
-```
+`init/roles-viewer-editor.sql` is idempotent and `scripts/prepare_test_fixtures.py` applies it to each Project database. It creates `viewer` and `editor` as `NOINHERIT` roles that are not members of `authenticated`, grants them to the PostgREST authenticator role, and gives both read access to tables (REST and GraphQL) while only `editor` can write. Default privileges apply the same table rule to tables created later. `viewer` can execute GraphQL functions, but functions in `public` (including later ones) are executable by `editor` only, so a `viewer` needs an explicit `EXECUTE` grant for each read function, as the fixtures give for `nearest_vector_probe`. Postgres, not the gateway, refuses a `viewer` write. Row-level security policies must name `viewer` and `editor` (the fixtures do) and compare `auth.uid()` to the owner column.
 
 The local SQL application identities are `project_a_user.poc-a` and `project_b_user.poc-b`. Both connect to database `postgres` through Supavisor using the project-specific password in `.env.dev`. The session and transaction endpoints share the same tenant registry. Direct project PostgreSQL ports are not published.
 
@@ -89,26 +104,29 @@ Useful operations:
 ./scripts/full-stack.sh down
 ```
 
-`stop` stops this stack. `down` removes only this stack's containers and network and retains named volumes. Neither command targets the original Supabase Compose project or the SQL-only PoC. There is intentionally no volume-deletion command in this script; inspect the Compose project and backups before manually deleting any data.
+`stop` stops this stack. `down` removes only this stack's containers and network and retains named volumes. If you upgrade a stack that still has the retired Identity Service and Token Exchange containers, run `down` before `up` to remove them; their data stays unused in the control database. Neither command targets the original Supabase Compose project or the SQL-only PoC. There is intentionally no volume-deletion command in this script; inspect the Compose project and backups before manually deleting any data.
 
 ## What `verify` exercises
 
-The base A/B run on 27 November 2026 reported:
+A successful run checks:
 
+- Project login: signup creates a `viewer` even if the request tries to choose `editor`; a User signs in, reads their own account and signs out; the token carries the Role, lasts 5 minutes and cannot be changed by the User; the same email is a separate User in each Project; Auth admin routes require the Project's `service_role` key; and setup turns legacy `authenticated` users into `viewer`.
+- `viewer` and `editor` in each Project: a `viewer` reads through REST, GraphQL and a read RPC, and its REST, GraphQL and RPC writes are refused, with the check telling a missing GRANT from a row-level security failure; an `editor` writes and a forged owner is refused by RLS; the roles do not inherit from `authenticated`; running the setup script again changes nothing and removes a stale `viewer` write grant; and a table or function created after setup follows the same rules.
+- Ownership: an `editor` manages only their own records and objects, a `viewer` only reads their own, and nobody can create or move one into another User's name.
 - Repeatable Supavisor tenant registration for A and B; session/transaction SQL routing; effective database, role, and project marker; rejection of invalid passwords, crossed credentials, changed usernames/database targets, and unknown tenants; per-tenant client limits; and recovery after Supavisor restart.
-- Separate A/B REST and GraphQL results; pgvector nearest-neighbor RPC; Auth accounts for the same email with distinct project user IDs; owner-scoped RLS; and rejection of another project's Auth/REST token.
-- Realtime Broadcast, Presence, and a published Postgres Changes table; A received its unique CDC probe and B did not. The JS verifier waits for the server to confirm the Postgres Changes subscription before sending the probe. This follows the [Realtime Postgres Changes guidance](https://supabase.com/docs/guides/realtime/postgres-changes); the fixture's row access is still governed by its database RLS policies.
+- Separate A/B REST and GraphQL results; pgvector nearest-neighbor RPC; and owner-scoped RLS.
+- Realtime Broadcast, Presence, and a published Postgres Changes table; A received its unique CDC probe and B did not. The JS verifier waits for the server to confirm the Postgres Changes subscription before sending the probe. This follows the [Realtime Postgres Changes guidance](https://supabase.com/docs/guides/realtime/postgres-changes); the fixture's row access is still governed by its database RLS policies. Inside one Project, a second User receives nothing for another User's INSERT or UPDATE, but does receive the record ID (only) of a DELETE, because Realtime does not apply row-level security to DELETE events; `verify` asserts this exactly.
 - Shared Storage tenant registration; uploads and reads for same-named private objects in A/B; rejection of a cross-project credential; RustFS persistence; image transformation through imgproxy; and server-derived host routing despite a spoofed forwarded-host header.
 - Project-specific Edge Function invocation, each querying its assigned REST/Postgres project; cross-project JWT rejection; Studio health; and denial of internal Realtime, Storage, and postgres-meta routes through the public gateway.
 - A/B project marker, Auth health, and Storage object availability after restarting both project PostgreSQL containers.
 
-On 1 December 2026, the dynamic `poc-c` project was created from the CLI, verified again on a repeated invocation, and passed the full-stack suite with A/B. The suite checks C's SQL session and transaction routing, crossed credential rejection, Auth and user-scoped RLS, cross-project Auth/REST rejection, REST/GraphQL/pgvector, same-topic Realtime Broadcast isolation across A/B/C, Storage object separation and authenticated-user access, an Edge Function, Studio/meta health, blocked public admin routes, and persistence after a PostgreSQL restart. Repeating creation retained the same public-key fingerprint. A controlled failure before Docker startup was recorded in the catalog, and retry completed successfully.
+The dynamically created `poc-c` project is verified with A and B by the full-stack suite. Its verification covers the same project-local signup, `viewer`/`editor` permissions, owner-scoped record and Storage policies, crossed-project Auth and REST rejection, SQL routing, REST/GraphQL/pgvector, same-topic Realtime Broadcast isolation, Edge Function routing, Studio/meta health, and persistence after a PostgreSQL restart. Repeating creation retains the same public-key fingerprint.
 
 The check scripts exit non-zero on a failed assertion. `verify` runs the SQL PoC verification plus service checks and database restart/persistence checks, then verifies every catalog project. It is a local functional suite, not load testing or security certification.
 
 ## Scope still open
 
-Passing these tests validates the local A/B base and dynamic C only for the behaviors listed above. It does not complete the final all-services acceptance criteria. In particular, the repository still needs a versioned inventory and acceptance matrix for Cron, Queues, logging/observability, and any other capabilities enabled by the selected fork; full Storage signed URL, replacement, deletion, and policy cases; private Realtime channel authorization and reconnection; Auth email/recovery/provider flows; managed Edge Function upload, per-project secret lifecycle, and update flow; authenticated admin authorization and project lifecycle; broad Studio authorization; and a clean-install export/restore proof including users, roles, extensions, functions, and Storage objects.
+Passing these tests validates the local A/B base and dynamic projects only for the behaviors listed above. It does not complete the final all-services acceptance criteria. Realtime verifies cross-project token rejection and owner-scoped Postgres Changes for INSERT and UPDATE. DELETE events expose the row ID only. Edge Function checks cover project-token affinity, not `viewer`/`editor` authorization. Storage follows the same role split as the database (ADR 0003): a `viewer` token reads objects and its writes are refused by a table GRANT, an `editor` token reads and uploads, and a token for one Project does not work in the other. Inside a Project, objects and fixture records are private to their owner, with no per-bucket or per-prefix rules: an `editor` manages their own and a `viewer` only reads their own. To give an object to a `viewer`, an administrator uploads it with the `service_role` key and sets `storage.objects.owner_id` by SQL. The `service_role` and anon keys keep working as before. The CLI provisions project-local Auth, `viewer` and `editor` roles, and the same owner-scoped record and Storage fixture policies for each project it creates. Application tables and buckets still need their own RLS policies. In particular, the repository still needs a versioned inventory and acceptance matrix for Cron, Queues, logging/observability, and any other capabilities enabled by the selected fork; full Storage signed URL, replacement, deletion, and policy cases; private Realtime channel authorization and reconnection; Auth email/recovery/provider flows; managed Edge Function upload, per-project secret lifecycle, and update flow; authenticated admin authorization and project lifecycle; broad Studio authorization; and a clean-install export/restore proof including users, roles, extensions, functions, and Storage objects.
 
 The current `tenant-probe` Edge Function is a test fixture. Additional local tenants are provisioned by a trusted operator CLI, not a network-accessible management service with administrator authentication. The RLS tables and Storage policy are test fixtures, not a claim that every future application table or bucket will automatically have safe policies. The stack has not been tested in Minikube or deployed to an external cluster. No cluster-specific configuration or credentials belong in this directory.
 
@@ -116,8 +134,8 @@ The current `tenant-probe` Edge Function is a test fixture. Additional local ten
 
 - `compose.yaml` and `.env.example`: SQL-only Supavisor PoC; keep its environment and volumes separate.
 - `compose.full.yaml`, `.env.full.example`, and `scripts/full-stack.sh`: full local A/B candidate stack and commands.
-- `init/`: database bootstrap and project-specific test fixtures.
-- `envoy/multitenant.yaml`: exact-host HTTP/WebSocket routes and default-deny behavior.
+- `init/`: database bootstrap and project-specific test fixtures; `roles-viewer-editor.sql` (per-Project `viewer` and `editor` setup).
+- `envoy/multitenant.yaml`: exact-host HTTP/WebSocket routes (one host per Project) and default-deny behavior.
 - `functions/tenant-probe/`: project-specific Edge Function fixture.
 - `scripts/projects.py`, `scripts/project_registry.py`, and `scripts/project_compose.py`: local project catalog, credential references, and generated per-project Compose/Envoy configuration.
 - `scripts/register_*.py`: idempotent local Supavisor, Storage, and Realtime tenant registration.

@@ -20,15 +20,27 @@ END
 $$;
 
 ALTER TABLE public.tenant_owned_records ENABLE ROW LEVEL SECURITY;
-GRANT SELECT, INSERT ON public.tenant_owned_records TO authenticated;
+-- Private to the owner (ADR 0005): viewer reads, editor also writes.
+REVOKE ALL ON public.tenant_owned_records FROM authenticated;
+GRANT SELECT ON public.tenant_owned_records TO viewer, editor;
+GRANT INSERT, UPDATE, DELETE ON public.tenant_owned_records TO editor;
 DROP POLICY IF EXISTS tenant_owned_records_select ON public.tenant_owned_records;
 CREATE POLICY tenant_owned_records_select
-  ON public.tenant_owned_records FOR SELECT TO authenticated
+  ON public.tenant_owned_records FOR SELECT TO viewer, editor
   USING ((SELECT auth.uid()) = owner_id);
 DROP POLICY IF EXISTS tenant_owned_records_insert ON public.tenant_owned_records;
 CREATE POLICY tenant_owned_records_insert
-  ON public.tenant_owned_records FOR INSERT TO authenticated
+  ON public.tenant_owned_records FOR INSERT TO editor
   WITH CHECK ((SELECT auth.uid()) = owner_id);
+DROP POLICY IF EXISTS tenant_owned_records_update ON public.tenant_owned_records;
+CREATE POLICY tenant_owned_records_update
+  ON public.tenant_owned_records FOR UPDATE TO editor
+  USING ((SELECT auth.uid()) = owner_id)
+  WITH CHECK ((SELECT auth.uid()) = owner_id);
+DROP POLICY IF EXISTS tenant_owned_records_delete ON public.tenant_owned_records;
+CREATE POLICY tenant_owned_records_delete
+  ON public.tenant_owned_records FOR DELETE TO editor
+  USING ((SELECT auth.uid()) = owner_id);
 
 ALTER TABLE public.tenant_owned_records REPLICA IDENTITY FULL;
 DO $$
@@ -51,7 +63,13 @@ NOTIFY pgrst, 'reload schema';
 """
 
 
-def apply_sql(service: str, database: str, sql: str, variables: dict[str, str] | None = None) -> None:
+def apply_sql(
+    service: str,
+    database: str,
+    sql: str,
+    user: str = "postgres",
+    variables: dict[str, str] | None = None,
+) -> None:
     command = [
         "docker",
         "compose",
@@ -61,7 +79,7 @@ def apply_sql(service: str, database: str, sql: str, variables: dict[str, str] |
         service,
         "psql",
         "-U",
-        "postgres",
+        user,
         "-d",
         database,
         "-X",
@@ -83,26 +101,38 @@ def main() -> int:
             ("postgres-a", env.get("TENANT_A_DB_NAME", "project_a"), "a"),
             ("postgres-b", env.get("TENANT_B_DB_NAME", "project_b"), "b"),
         )
+        roles_sql = (PROJECT_DIR / "init" / "roles-viewer-editor.sql").read_text(encoding="utf-8")
+        storage_sql = (PROJECT_DIR / "init" / "storage-viewer-editor.sql").read_text(encoding="utf-8")
+
+        def install(service: str, database: str, project_sql: str, variables: dict[str, str] | None = None) -> None:
+            apply_sql(service, database, roles_sql)
+            apply_sql(service, database, project_sql, variables=variables)
+            apply_sql(service, database, storage_sql, user="supabase_admin")
+            apply_sql(service, database, SQL)
+            # Users created before Projects had their own login must not keep write access.
+            apply_sql(
+                service,
+                database,
+                "UPDATE auth.users SET role = 'viewer' WHERE role = 'authenticated';",
+                user="supabase_admin",
+            )
+
         for service, database, suffix in tenants:
             project_sql = (PROJECT_DIR / "init" / f"full-stack-project-{suffix}.sql").read_text(encoding="utf-8")
-            apply_sql(service, database, project_sql)
-            apply_sql(service, database, SQL)
+            install(service, database, project_sql)
             print(f"PASS: project, owner-scoped RLS, and Realtime fixtures installed in {database}")
         if os.environ.get("POC_STACK") == "full":
             from project_registry import list_projects
 
             fixture_sql = (PROJECT_DIR / "init" / "project-test-fixtures.sql").read_text(encoding="utf-8")
-            storage_policy_sql = (PROJECT_DIR / "init" / "project-storage-test-policy.sql").read_text(encoding="utf-8")
             for project in list_projects():
-                config = project["service_names"]
                 marker = "PROJECT_" + project["id"].replace("-", "_").upper() + "_ONLY"
-                apply_sql(
-                    config["postgres"],
+                install(
+                    project["service_names"]["postgres"],
                     "postgres",
                     fixture_sql,
-                    {"project_id": project["id"], "marker": marker, "embedding": "[0,0,1]"},
+                    variables={"project_id": project["id"], "marker": marker, "embedding": "[0,0,1]"},
                 )
-                apply_sql(config["postgres"], "postgres", storage_policy_sql)
                 print(f"PASS: test-only GraphQL, pgvector, RLS, and Realtime fixtures installed for {project['id']}")
         return 0
     except Exception as error:

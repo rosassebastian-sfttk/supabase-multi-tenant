@@ -118,6 +118,19 @@ async function signIn(project) {
 
 async function verifyAuthAndRls() {
   const account = await signIn(target)
+  assert(account.user.role === 'viewer', `${target.id} signup gave role ${account.user.role} instead of viewer`)
+  const denied = await account.client.from('tenant_owned_records')
+    .insert({ owner_id: account.user.id, project_id: target.id, payload: 'viewer-write' })
+  assert(denied.error?.code === '42501', `${target.id} a viewer write was not refused: ${denied.error?.code}`)
+  await ensureBucket(admins.get(target.id), 'project-user-storage', false)
+  const deniedUpload = await account.client.storage.from('project-user-storage')
+    .upload(`${account.user.id}/viewer.txt`, Buffer.from('viewer'), { contentType: 'text/plain' })
+  assert(deniedUpload.error, `${target.id} a viewer could upload to Storage`)
+  const promoted = await admins.get(target.id).auth.admin.updateUserById(account.user.id, { role: 'editor' })
+  assert(!promoted.error, `${target.id} Auth admin could not make its user an editor`)
+  const refreshed = await account.client.auth.refreshSession()
+  assert(!refreshed.error && refreshed.data.user?.role === 'editor', `${target.id} refresh did not pick up the editor role`)
+  account.token = refreshed.data.session.access_token
   const insert = await account.client.from('tenant_owned_records')
     .insert({ owner_id: account.user.id, project_id: target.id, payload: `provision-${target.id}` })
     .select('id,owner_id,payload').single()
@@ -151,7 +164,7 @@ async function verifyAuthAndRls() {
     })
     assert(rest.status === 401, `${target.id} REST accepted ${other.id} service credentials`)
   }
-  pass(`${target.id} signup, login, owner RLS, and crossed Auth/REST credentials`)
+  pass(`${target.id} signup, login, viewer/editor, owner RLS, and crossed Auth/REST credentials`)
   return account
 }
 
