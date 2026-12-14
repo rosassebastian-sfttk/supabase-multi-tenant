@@ -35,6 +35,21 @@ function parseEnv(source) {
     .filter(Boolean))
 }
 
+function composeExec(service, ...command) {
+  return spawnSync('docker', [
+    'compose', '--project-name', 'supabase-multitenant-dev', '--env-file', '.env.dev',
+    '--file', 'compose.yaml', '--file', 'compose.full.yaml', '--file', '.projects/compose.generated.json',
+    'exec', '-T', service, ...command,
+  ], { cwd: projectDir, encoding: 'utf8', timeout: 20000 })
+}
+
+function adminSql(statement) {
+  const run = composeExec(`postgres-${target.id}`, 'psql', '-U', 'postgres', '-d', 'postgres',
+    '-X', '-At', '--set=ON_ERROR_STOP=1', '-c', statement)
+  assert(run.status === 0, `${target.id} SQL failed: ${run.stderr}`)
+  return run.stdout.trim()
+}
+
 function assert(condition, message) {
   if (!condition) throw new Error(message)
 }
@@ -344,15 +359,50 @@ async function verifyGatewayStudioAndMeta() {
   })
   assert(studio.ok, `${target.id} Studio did not respond successfully`)
 
-  const compose = [
-    'compose', '--project-name', 'supabase-multitenant-dev', '--env-file', '.env.dev',
-    '--file', 'compose.yaml', '--file', 'compose.full.yaml', '--file', '.projects/compose.generated.json',
-    'exec', '-T', target.metaService, 'node', '-e',
-    "fetch('http://localhost:8080/health').then(response => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))",
-  ]
-  const meta = spawnSync('docker', compose, { cwd: projectDir, encoding: 'utf8', timeout: 20000 })
+  const meta = composeExec(target.metaService, 'node', '-e',
+    "fetch('http://localhost:8080/health').then(response => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))")
   assert(meta.status === 0, `${target.id} postgres-meta health endpoint failed`)
   pass(`${target.id} Studio and postgres-meta respond while public service administration routes stay blocked`)
+}
+
+// Queues for this Project (ADR 0009); the full matrix runs on A and B in verify_services.mjs.
+async function verifyQueues(account) {
+  const queue = `verify_${randomBytes(4).toString('hex')}`
+  adminSql(`SELECT pgmq.create('${queue}')`)
+  try {
+    const queues = account.client.schema('queues')
+    const sent = await queues.rpc('send', { queue_name: queue, message: { project: target.id } })
+    assert(!sent.error, `${target.id} editor could not send: ${sent.error?.message}`)
+    const read = await queues.rpc('read', { queue_name: queue, sleep_seconds: 0, n: 10 })
+    assert(!read.error && read.data?.length === 1 && read.data[0].message.project === target.id,
+      `${target.id} editor could not read its own message`)
+    const viewer = await signIn(target)
+    const refused = await viewer.client.schema('queues').rpc('send', { queue_name: queue, message: {} })
+    assert(refused.error?.code === '42501', `${target.id} a viewer could send to a queue`)
+  } finally {
+    adminSql(`SELECT pgmq.drop_queue('${queue}')`)
+  }
+  pass(`${target.id} editor sends and reads its queue and a viewer is refused`)
+}
+
+async function verifyCron() {
+  const suffix = randomBytes(4).toString('hex')
+  const table = `public.cron_probe_${suffix}`
+  const job = `verify-${suffix}`
+  adminSql(`CREATE TABLE ${table} (ran boolean);
+    SELECT cron.schedule('${job}', '2 seconds', $$INSERT INTO ${table} VALUES (true)$$)`)
+  try {
+    let ran = false
+    for (let attempt = 0; !ran && attempt < 20; attempt += 1) {
+      await new Promise((done) => setTimeout(done, 1000))
+      ran = adminSql(`SELECT count(*) > 0 FROM ${table}`) === 't'
+    }
+    assert(ran, `${target.id} cron job did not run`)
+  } finally {
+    adminSql(`SELECT cron.unschedule(jobid) FROM cron.job WHERE jobname = '${job}'`)
+    adminSql(`DROP TABLE ${table}`)
+  }
+  pass(`${target.id} cron job runs in its own database`)
 }
 
 async function verifyPersistence() {
@@ -413,6 +463,8 @@ try {
     await verifyRestGraphqlAndVector()
     await verifyRealtime()
     await verifyStorageAndFunction()
+    await verifyQueues(targetAccount)
+    await verifyCron()
     await verifyGatewayStudioAndMeta()
     await verifyPersistence()
   } else {
