@@ -13,22 +13,10 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from common import ENV_FILE, PROJECT_DIR, compose_prefix, load_env
+from common import ENV_FILE, PROJECT_DIR, compose_prefix, load_env, load_tenants
 
 
 SQL_FILE = PROJECT_DIR / "init" / "storage-access.sql"
-
-TENANTS = [
-    {"suffix": "A", "id": "poc-a", "service": "postgres-a", "email": "owner-a@example.test", "bucket": "tenant-a-files", "role": "editor"},
-    {"suffix": "B", "id": "poc-b", "service": "postgres-b", "email": "owner-b@example.test", "bucket": "tenant-b-files", "role": "editor"},
-    # Read-only member of tenant A's bucket; verify_services.mjs checks it cannot write or delete.
-    {"suffix": "A", "id": "poc-a", "service": "postgres-a", "email": "viewer-a@example.test", "bucket": "tenant-a-files", "role": "viewer", "password_key": "TENANT_A_VIEWER_PASSWORD"},
-    # Admin of tenant A's bucket; may manage members of that bucket but not its own row.
-    {"suffix": "A", "id": "poc-a", "service": "postgres-a", "email": "admin-a@example.test", "bucket": "tenant-a-files", "role": "admin", "password_key": "TENANT_A_ADMIN_STORAGE_PASSWORD"},
-    # Same roles on tenant B's bucket, so each role is checked in both projects.
-    {"suffix": "B", "id": "poc-b", "service": "postgres-b", "email": "viewer-b@example.test", "bucket": "tenant-b-files", "role": "viewer", "password_key": "TENANT_B_VIEWER_PASSWORD"},
-    {"suffix": "B", "id": "poc-b", "service": "postgres-b", "email": "admin-b@example.test", "bucket": "tenant-b-files", "role": "admin", "password_key": "TENANT_B_ADMIN_STORAGE_PASSWORD"},
-]
 
 # GoTrue codes for an account that already exists. Any other 422 (weak password, invalid email) is a real error.
 EXISTING_USER_CODES = {"email_exists", "user_already_exists"}
@@ -140,36 +128,39 @@ def main() -> None:
     env = load_env()
     api_port = env.get("API_GW_PORT", "18000")
 
-    for tenant in TENANTS:
+    for tenant in load_tenants():
         suffix = tenant["suffix"]
         base = f"http://{tenant['id']}.localhost:{api_port}"
         service_key = env[f"TENANT_{suffix}_SERVICE_ROLE_KEY"]
         database = env.get(f"TENANT_{suffix}_DB_NAME", "postgres")
-        password = ensure_password(suffix, tenant.get("password_key"))
 
         psql(tenant["service"], database, script=SQL_FILE)
         ensure_bucket(base, service_key, tenant["bucket"])
-        ensure_user(base, service_key, tenant["email"], password)
 
-        user_id = psql(
-            tenant["service"],
-            database,
-            sql=f"select id from auth.users where email = '{tenant['email']}'",
-        )
-        if not user_id:
-            raise RuntimeError(f"No Auth user exists for {tenant['email']} in {tenant['id']}")
-        sync_password(base, service_key, user_id, tenant["email"], password)
+        for member in tenant["members"]:
+            email = member["email"]
+            password = ensure_password(suffix, member.get("password_key"))
+            ensure_user(base, service_key, email, password)
 
-        psql(
-            tenant["service"],
-            database,
-            sql=(
-                "insert into public.storage_bucket_members (bucket_id, user_id, role) "
-                f"values ('{tenant['bucket']}', '{user_id}', '{tenant['role']}') "
-                "on conflict (bucket_id, user_id) do update set role = excluded.role"
-            ),
-        )
-        print(f"PASS: {tenant['id']} user {tenant['email']} is {tenant['role']} of bucket {tenant['bucket']}")
+            user_id = psql(
+                tenant["service"],
+                database,
+                sql=f"select id from auth.users where email = '{email}'",
+            )
+            if not user_id:
+                raise RuntimeError(f"No Auth user exists for {email} in {tenant['id']}")
+            sync_password(base, service_key, user_id, email, password)
+
+            psql(
+                tenant["service"],
+                database,
+                sql=(
+                    "insert into public.storage_bucket_members (bucket_id, user_id, role) "
+                    f"values ('{tenant['bucket']}', '{user_id}', '{member['role']}') "
+                    "on conflict (bucket_id, user_id) do update set role = excluded.role"
+                ),
+            )
+            print(f"PASS: {tenant['id']} user {email} is {member['role']} of bucket {tenant['bucket']}")
 
 
 if __name__ == "__main__":

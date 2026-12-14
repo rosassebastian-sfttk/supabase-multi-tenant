@@ -56,6 +56,23 @@ def load_env() -> dict[str, str]:
     return values
 
 
+TENANTS_FILE = PROJECT_DIR / "tenants.json"
+
+
+def load_tenants() -> list[dict[str, Any]]:
+    """Read the project catalog that drives Storage buckets, members, and roles."""
+    if not TENANTS_FILE.is_file():
+        raise RuntimeError("Missing tenants.json at the project root")
+    tenants = json.loads(TENANTS_FILE.read_text(encoding="utf-8")).get("tenants")
+    if not isinstance(tenants, list) or not tenants:
+        raise RuntimeError("tenants.json must contain a non-empty 'tenants' list")
+    for tenant in tenants:
+        for key in ("suffix", "id", "service", "bucket", "members"):
+            if key not in tenant:
+                raise RuntimeError(f"tenants.json entry {tenant.get('id', '?')} is missing '{key}'")
+    return tenants
+
+
 def _b64url(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
 

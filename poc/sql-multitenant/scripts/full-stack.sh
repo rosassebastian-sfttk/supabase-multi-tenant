@@ -8,13 +8,33 @@ cd "$PROJECT_DIR"
 PROJECT_NAME=supabase-multitenant-dev
 ENV_FILE="$PROJECT_DIR/.env.dev"
 
+# Render it before every Compose call so a new tenant is picked up automatically.
+render() {
+  python3 scripts/render_stack.py
+}
+
 compose() {
+  render
   docker compose \
     --project-name "$PROJECT_NAME" \
     --env-file "$ENV_FILE" \
     --file compose.yaml \
     --file compose.full.yaml \
+    --file compose.tenants.yaml \
     "$@"
+}
+
+# Prints the per-tenant service names for a prefix (e.g. "auth" -> "auth-a auth-b auth-c").
+# The list comes from tenants.json, so no project is hard-coded here.
+tenant_services() {
+  python3 - "$1" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd() / "scripts"))
+from common import load_tenants
+prefix = sys.argv[1]
+print(" ".join(f"{prefix}-{t['suffix'].lower()}" for t in load_tenants()))
+PY
 }
 
 require_env() {
@@ -41,7 +61,11 @@ check_prerequisites() {
   }
   python3 - <<'PY'
 import socket
-for hostname in ("poc-a.localhost", "poc-b.localhost"):
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd() / "scripts"))
+from common import load_tenants
+for hostname in [f"{t['id']}.localhost" for t in load_tenants()]:
     addresses = {item[4][0] for item in socket.getaddrinfo(hostname, None)}
     if not addresses or any(not address.startswith(("127.", "::1")) for address in addresses):
         raise SystemExit(f"{hostname} must resolve only to loopback addresses; got {addresses}")
@@ -69,20 +93,17 @@ case "${1:-help}" in
     require_env
     check_prerequisites
     compose config --quiet
-    compose up -d --wait metadata-db control-db postgres-a postgres-b supavisor realtime rustfs imgproxy
+    compose up -d --wait metadata-db control-db $(tenant_services postgres) supavisor realtime rustfs imgproxy
     POC_STACK=full python3 scripts/ensure_bucket.py
     POC_STACK=full python3 scripts/render_envoy.py
-    compose up -d --wait auth-a auth-b rest-a rest-b storage meta-a meta-b functions-a functions-b studio-a studio-b api-gw test-client
+    compose up -d --wait $(tenant_services auth) $(tenant_services rest) storage $(tenant_services meta) $(tenant_services functions) $(tenant_services studio) api-gw test-client
     POC_STACK=full python3 scripts/register_tenants.py --repeat
     POC_STACK=full python3 scripts/register_storage_tenants.py --repeat
     POC_STACK=full python3 scripts/register_realtime_tenants.py --repeat
     POC_STACK=full python3 scripts/prepare_test_fixtures.py
     POC_STACK=full python3 scripts/ensure_storage_access.py
-    echo "PASS: Project A and B services are running"
-    echo "Project A API: http://poc-a.localhost:18000"
-    echo "Project B API: http://poc-b.localhost:18000"
-    echo "Studio A:      http://127.0.0.1:18010"
-    echo "Studio B:      http://127.0.0.1:18020"
+    echo "PASS: all project services are running"
+    python3 scripts/print_endpoints.py
     ;;
   verify)
     require_env
@@ -95,8 +116,8 @@ case "${1:-help}" in
     POC_STACK=full python3 scripts/ensure_storage_access.py
     POC_STACK=full python3 scripts/verify.py
     node scripts/verify_services.mjs --phase all
-    compose restart --timeout 30 postgres-a postgres-b
-    compose up -d --wait postgres-a postgres-b
+    compose restart --timeout 30 $(tenant_services postgres)
+    compose up -d --wait $(tenant_services postgres)
     node scripts/verify_services.mjs --phase persistence
     echo "PASS: SQL, Auth, REST/RLS, GraphQL, pgvector, Storage/RustFS, Realtime, Edge Functions, and persistence checks passed"
     ;;

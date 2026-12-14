@@ -6,7 +6,7 @@ from __future__ import annotations
 import sys
 import subprocess
 
-from common import PROJECT_DIR, compose_prefix, load_env, require_compose_success
+from common import PROJECT_DIR, compose_prefix, load_env, load_tenants, require_compose_success
 
 
 SQL = """
@@ -60,7 +60,7 @@ def apply_sql(service: str, database: str, sql: str) -> None:
         service,
         "psql",
         "-U",
-        "postgres",
+        "supabase_admin",
         "-d",
         database,
         "-X",
@@ -74,16 +74,15 @@ def main() -> int:
     try:
         # Feed SQL directly to each tenant database. The admin role is available
         # only inside this local development stack.
+        # Probe tables are created by init/full-stack-tenant.sh at container start.
+        # This step only adds the owner-scoped policies and Realtime publication.
         env = load_env()
-        tenants = (
-            ("postgres-a", env.get("TENANT_A_DB_NAME", "project_a"), "a"),
-            ("postgres-b", env.get("TENANT_B_DB_NAME", "project_b"), "b"),
-        )
-        for service, database, suffix in tenants:
-            project_sql = (PROJECT_DIR / "init" / f"full-stack-project-{suffix}.sql").read_text(encoding="utf-8")
-            apply_sql(service, database, project_sql)
+        tenants = load_tenants()
+        for tenant in tenants:
+            service = tenant["service"]
+            database = env.get(f"TENANT_{tenant['suffix']}_DB_NAME", tenant["db"])
             apply_sql(service, database, SQL)
-            print(f"PASS: project, owner-scoped RLS, and Realtime fixtures installed in {database}")
+            print(f"PASS: owner-scoped RLS and Realtime fixtures installed in {database}")
         return 0
     except Exception as error:
         print(f"FAIL: {error}", file=sys.stderr)

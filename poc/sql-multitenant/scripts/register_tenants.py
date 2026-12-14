@@ -7,28 +7,20 @@ import argparse
 import sys
 from typing import Any
 
-from common import admin_request, get_tenant, load_env, wait_for_api
+from common import admin_request, get_tenant, load_env, load_tenants, wait_for_api
 
 
-TENANTS = (
+TENANTS = tuple(
     {
-        "external_id": "poc-a",
-        "db_host": "postgres-a",
+        "external_id": t["id"],
+        "db_host": t["service"],
         "db_port": 5432,
-        "db_database": "project_a",
-        "db_database_env": "TENANT_A_DB_NAME",
-        "db_user": "project_a_user",
-        "password_key": "TENANT_A_APP_PASSWORD",
-    },
-    {
-        "external_id": "poc-b",
-        "db_host": "postgres-b",
-        "db_port": 5432,
-        "db_database": "project_b",
-        "db_database_env": "TENANT_B_DB_NAME",
-        "db_user": "project_b_user",
-        "password_key": "TENANT_B_APP_PASSWORD",
-    },
+        "db_database": t["db"],
+        "db_database_env": f"TENANT_{t['suffix']}_DB_NAME",
+        "db_user": t["db_user"],
+        "password_key": f"TENANT_{t['suffix']}_APP_PASSWORD",
+    }
+    for t in load_tenants()
 )
 
 

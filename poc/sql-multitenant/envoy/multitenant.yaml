@@ -72,6 +72,46 @@ static_resources:
                             cluster: rest_a
                             prefix_rewrite: /
                             timeout: 30s
+                        - name: project_a_storage_public
+                          match:
+                            prefix: /storage/v1/object/public/
+                            headers:
+                              - name: ":method"
+                                string_match:
+                                  exact: GET
+                          route:
+                            cluster: storage_api
+                            prefix_rewrite: /object/public/
+                            timeout: 30s
+                          typed_per_filter_config:
+                            envoy.filters.http.jwt_authn:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                              disabled: true
+                          request_headers_to_add:
+                            - header:
+                                key: x-forwarded-prefix
+                                value: /storage/v1
+                              append_action: OVERWRITE_IF_EXISTS_OR_ADD
+                        - name: project_a_storage_render_public
+                          match:
+                            prefix: /storage/v1/render/image/public/
+                            headers:
+                              - name: ":method"
+                                string_match:
+                                  exact: GET
+                          route:
+                            cluster: storage_api
+                            prefix_rewrite: /render/image/public/
+                            timeout: 30s
+                          typed_per_filter_config:
+                            envoy.filters.http.jwt_authn:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                              disabled: true
+                          request_headers_to_add:
+                            - header:
+                                key: x-forwarded-prefix
+                                value: /storage/v1
+                              append_action: OVERWRITE_IF_EXISTS_OR_ADD
                         - name: project_a_storage_signed
                           match:
                             prefix: /storage/v1/object/sign/
@@ -162,6 +202,46 @@ static_resources:
                             cluster: rest_b
                             prefix_rewrite: /
                             timeout: 30s
+                        - name: project_b_storage_public
+                          match:
+                            prefix: /storage/v1/object/public/
+                            headers:
+                              - name: ":method"
+                                string_match:
+                                  exact: GET
+                          route:
+                            cluster: storage_api
+                            prefix_rewrite: /object/public/
+                            timeout: 30s
+                          typed_per_filter_config:
+                            envoy.filters.http.jwt_authn:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                              disabled: true
+                          request_headers_to_add:
+                            - header:
+                                key: x-forwarded-prefix
+                                value: /storage/v1
+                              append_action: OVERWRITE_IF_EXISTS_OR_ADD
+                        - name: project_b_storage_render_public
+                          match:
+                            prefix: /storage/v1/render/image/public/
+                            headers:
+                              - name: ":method"
+                                string_match:
+                                  exact: GET
+                          route:
+                            cluster: storage_api
+                            prefix_rewrite: /render/image/public/
+                            timeout: 30s
+                          typed_per_filter_config:
+                            envoy.filters.http.jwt_authn:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                              disabled: true
+                          request_headers_to_add:
+                            - header:
+                                key: x-forwarded-prefix
+                                value: /storage/v1
+                              append_action: OVERWRITE_IF_EXISTS_OR_ADD
                         - name: project_b_storage_signed
                           match:
                             prefix: /storage/v1/object/sign/

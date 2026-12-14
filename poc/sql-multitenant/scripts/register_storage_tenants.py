@@ -10,12 +10,11 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from common import load_env
+from common import load_env, load_tenants
 
 
-TENANTS = (
-    {"id": "poc-a", "db": "project_a", "host": "postgres-a", "suffix": "A"},
-    {"id": "poc-b", "db": "project_b", "host": "postgres-b", "suffix": "B"},
+TENANTS = tuple(
+    {"id": t["id"], "db": t["db"], "host": t["service"], "suffix": t["suffix"]} for t in load_tenants()
 )
 
 

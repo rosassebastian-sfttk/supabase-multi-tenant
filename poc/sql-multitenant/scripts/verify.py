@@ -11,6 +11,7 @@ from common import (
     compose,
     get_tenant,
     load_env,
+    load_tenants,
     psql,
     require_compose_success,
     start_psql,
@@ -18,24 +19,22 @@ from common import (
 )
 
 
-TENANTS: tuple[dict[str, Any], ...] = (
-    {
-        "id": "poc-a",
-        "database": "project_a",
-        "user": "project_a_user",
-        "password_env": "TENANT_A_APP_PASSWORD",
-        "project": "A",
-        "marker": "SQL_POC_A_ONLY",
-    },
-    {
-        "id": "poc-b",
-        "database": "project_b",
-        "user": "project_b_user",
-        "password_env": "TENANT_B_APP_PASSWORD",
-        "project": "B",
-        "marker": "SQL_POC_B_ONLY",
-    },
-)
+def build_tenants() -> tuple[dict[str, Any], ...]:
+    # Derived from tenants.json so a new project is verified without editing this file.
+    return tuple(
+        {
+            "id": tenant["id"],
+            "database": tenant["db"],
+            "user": tenant["db_user"],
+            "password_env": f"TENANT_{tenant['suffix']}_APP_PASSWORD",
+            "project": tenant["suffix"],
+            "marker": f"SQL_POC_{tenant['suffix']}_ONLY",
+        }
+        for tenant in load_tenants()
+    )
+
+
+TENANTS: tuple[dict[str, Any], ...] = build_tenants()
 MODES = (("session", 5432), ("transaction", 6543))
 
 
@@ -130,20 +129,22 @@ def expect_rejection(
 
 
 def check_database_parameter_isolation() -> None:
+    # Source A's credentials and tenant ID, but ask for B's database.
+    source, other = TENANTS[0], TENANTS[1]
     result = psql(
         port=6543,
-        username="project_a_user.poc-a",
-        database="project_b",
+        username=f"{source['user']}.{source['id']}",
+        database=other["database"],
         sql=identity_sql(),
-        password_env="TENANT_A_APP_PASSWORD",
+        password_env=source["password_env"],
     )
     if result.returncode == 0:
         output = result.stdout.strip()
-        if "SQL_POC_B_ONLY" in output or not output.startswith("project_a|"):
-            fail(f"Changing the database parameter escaped A: {output}")
-        report_pass("database parameter stayed on A's destination")
+        if other["marker"] in output or not output.startswith(f"{source['database']}|"):
+            fail(f"Changing the database parameter escaped {source['project']}: {output}")
+        report_pass(f"database parameter stayed on {source['project']}'s destination")
     else:
-        report_pass("database parameter targeting B was rejected on A's destination")
+        report_pass(f"database parameter targeting {other['project']} was rejected on {source['project']}'s destination")
 
 
 def check_client_limit(tenant: dict[str, Any], mode: str, port: int) -> None:
@@ -191,6 +192,16 @@ def check_client_limit(tenant: dict[str, Any], mode: str, port: int) -> None:
                     process.kill()
 
 
+def verify_envoy_config_mode() -> None:
+    # Checks the mode inside the api-gw container, not the host file (Docker Desktop reports bind mounts as 777).
+    result = compose("exec", "-T", "api-gw", "stat", "-c", "%a %U", "/etc/envoy-config/envoy.yaml")
+    require_compose_success(result, "reading Envoy config mode inside api-gw")
+    mode, owner = result.stdout.strip().split(" ", 1)
+    if mode != "600":
+        fail(f"Envoy config in api-gw has mode {mode}, expected 600")
+    report_pass(f"Envoy config in api-gw is mode 600 owned by {owner}")
+
+
 def verify_published_ports(env: dict[str, str]) -> None:
     expected = {
         "5432": env["SUPAVISOR_SESSION_PORT"],
@@ -213,16 +224,14 @@ def main() -> int:
         TENANTS = tuple(
             {
                 **tenant,
-                "database": env.get(
-                    "TENANT_A_DB_NAME" if tenant["id"] == "poc-a" else "TENANT_B_DB_NAME",
-                    tenant["database"],
-                ),
+                "database": env.get(f"TENANT_{tenant['project']}_DB_NAME", tenant["database"]),
             }
             for tenant in TENANTS
         )
         secret = env["SUPAVISOR_API_JWT_SECRET"]
         wait_for_api()
         verify_published_ports(env)
+        verify_envoy_config_mode()
 
         for tenant in TENANTS:
             check_tenant_config(tenant, secret)
@@ -236,33 +245,25 @@ def main() -> int:
             database="project_a",
             password_literal="definitely-wrong-local-poc-password",
         )
-        expect_rejection(
-            "A credentials against tenant B",
-            port=6543,
-            username="project_a_user.poc-b",
-            database="project_b",
-            password_env="TENANT_A_APP_PASSWORD",
-        )
-        expect_rejection(
-            "B credentials against tenant A",
-            port=5432,
-            username="project_b_user.poc-a",
-            database="project_a",
-            password_env="TENANT_B_APP_PASSWORD",
-        )
-        expect_rejection(
-            "a changed username under tenant A",
-            port=6543,
-            username="project_b_user.poc-a",
-            database="project_a",
-            password_env="TENANT_B_APP_PASSWORD",
-        )
+        # Every ordered pair: source credentials against another project's tenant ID and database.
+        for source in TENANTS:
+            for target in TENANTS:
+                if source is target:
+                    continue
+                for mode, port in MODES:
+                    expect_rejection(
+                        f"{source['project']} credentials against tenant {target['project']} ({mode})",
+                        port=port,
+                        username=f"{source['user']}.{target['id']}",
+                        database=target["database"],
+                        password_env=source["password_env"],
+                    )
         expect_rejection(
             "a nonexistent tenant",
             port=5432,
-            username="project_a_user.no-such-tenant",
-            database="project_a",
-            password_env="TENANT_A_APP_PASSWORD",
+            username=f"{TENANTS[0]['user']}.no-such-tenant",
+            database=TENANTS[0]["database"],
+            password_env=TENANTS[0]["password_env"],
         )
         report_pass("credentials and tenant IDs cannot be crossed")
 

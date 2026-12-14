@@ -14,12 +14,11 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from common import load_env
+from common import load_env, load_tenants
 
 
-TENANTS = (
-    {"id": "poc-a", "db": "project_a", "host": "postgres-a", "suffix": "A"},
-    {"id": "poc-b", "db": "project_b", "host": "postgres-b", "suffix": "B"},
+TENANTS = tuple(
+    {"id": t["id"], "db": t["db"], "host": t["service"], "suffix": t["suffix"]} for t in load_tenants()
 )
 
 
@@ -96,12 +95,16 @@ def verify_tenant(tenant: dict[str, str], env: dict[str, str]) -> None:
     tenant_config = config.get("data") if isinstance(config, dict) else None
     if status != 200 or not isinstance(tenant_config, dict) or tenant_config.get("external_id") != tenant["id"]:
         raise RuntimeError(f"Realtime has no tenant config for {tenant['id']}")
-    health_status, health = api_request("GET", f"/api/tenants/{tenant['id']}/health", env)
-    if health_status != 200 or not isinstance(health, dict):
-        raise RuntimeError(f"Realtime returned no health result for {tenant['id']}")
-    health_data = health.get("data")
-    if not isinstance(health_data, dict) or health_data.get("healthy") is not True:
-        raise RuntimeError(f"Realtime tenant database is not healthy for {tenant['id']}")
+    # Realtime starts the tenant's database supervisor asynchronously after POST, so retry briefly.
+    for _ in range(15):
+        health_status, health = api_request("GET", f"/api/tenants/{tenant['id']}/health", env)
+        if health_status != 200 or not isinstance(health, dict):
+            raise RuntimeError(f"Realtime returned no health result for {tenant['id']}")
+        health_data = health.get("data")
+        if isinstance(health_data, dict) and health_data.get("healthy") is True:
+            return
+        time.sleep(1)
+    raise RuntimeError(f"Realtime tenant database is not healthy for {tenant['id']}")
 
 
 def main() -> int:
