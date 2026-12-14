@@ -98,14 +98,16 @@ def main() -> int:
         # only inside this local development stack.
         env = load_env()
         tenants = (
-            ("postgres-a", env.get("TENANT_A_DB_NAME", "project_a"), "a"),
-            ("postgres-b", env.get("TENANT_B_DB_NAME", "project_b"), "b"),
+            ("postgres-a", env.get("TENANT_A_DB_NAME", "postgres"), "a"),
+            ("postgres-b", env.get("TENANT_B_DB_NAME", "postgres"), "b"),
         )
         roles_sql = (PROJECT_DIR / "init" / "roles-viewer-editor.sql").read_text(encoding="utf-8")
         storage_sql = (PROJECT_DIR / "init" / "storage-viewer-editor.sql").read_text(encoding="utf-8")
+        cron_queues_sql = (PROJECT_DIR / "init" / "project-cron-queues.sql").read_text(encoding="utf-8")
 
         def install(service: str, database: str, project_sql: str, variables: dict[str, str] | None = None) -> None:
             apply_sql(service, database, roles_sql)
+            apply_sql(service, database, cron_queues_sql)
             apply_sql(service, database, project_sql, variables=variables)
             apply_sql(service, database, storage_sql, user="supabase_admin")
             apply_sql(service, database, SQL)
