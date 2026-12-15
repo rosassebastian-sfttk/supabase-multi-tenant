@@ -19,17 +19,21 @@ from __future__ import annotations
 
 import sys
 
-from common import compose, load_env, require_compose_success
-from tenant_catalog import Tenant, load_tenants
+import argparse
+import subprocess
+
+from common import PROJECT_DIR, compose_prefix, require_compose_success, tenant_configs
 
 
-def realtime_permissions_sql(tenant: Tenant) -> str:
+def realtime_permissions_sql() -> str:
     """SQL that mirrors init/zz-fix-realtime-schema-permissions.sh and the
     realtime_select policy from init/full-stack-project-{a,b}.sql."""
-    policy = f"tenant_owned_records_realtime_select_{tenant.env_suffix.lower()}"
-    return f"""
+    return """
 DO $$
 BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_realtime_admin') THEN
+    CREATE ROLE supabase_realtime_admin NOLOGIN REPLICATION NOBYPASSRLS;
+  END IF;
   IF EXISTS (SELECT 1 FROM information_schema.schemata WHERE schema_name = 'realtime') THEN
     GRANT USAGE, CREATE ON SCHEMA realtime TO supabase_realtime_admin;
     GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA realtime TO supabase_realtime_admin;
@@ -43,8 +47,8 @@ BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.tables
              WHERE table_schema = 'public' AND table_name = 'tenant_owned_records') THEN
     GRANT SELECT ON public.tenant_owned_records TO supabase_realtime_admin;
-    DROP POLICY IF EXISTS {policy} ON public.tenant_owned_records;
-    CREATE POLICY {policy}
+    DROP POLICY IF EXISTS tenant_owned_records_realtime_select ON public.tenant_owned_records;
+    CREATE POLICY tenant_owned_records_realtime_select
       ON public.tenant_owned_records FOR SELECT TO supabase_realtime_admin
       USING (true);
 
@@ -80,12 +84,31 @@ BEGIN
     ALTER TABLE realtime.messages ENABLE ROW LEVEL SECURITY;
     DROP POLICY IF EXISTS tenant_owner_topic_select ON realtime.messages;
     CREATE POLICY tenant_owner_topic_select
-      ON realtime.messages FOR SELECT TO authenticated
+      ON realtime.messages FOR SELECT TO viewer, editor, authenticated
       USING (
         extension = 'broadcast'
         AND realtime.topic() = 'user:' || (SELECT auth.uid())::text
       );
-    GRANT SELECT ON realtime.messages TO authenticated;
+    -- Restrictive policies also constrain older permissive policies installed on existing databases.
+    DROP POLICY IF EXISTS tenant_owner_topic_guard ON realtime.messages;
+    CREATE POLICY tenant_owner_topic_guard
+      ON realtime.messages AS RESTRICTIVE FOR SELECT TO PUBLIC
+      USING (realtime.topic() NOT LIKE 'user:%'
+        OR realtime.topic() = 'user:' || (SELECT auth.uid())::text);
+    DROP POLICY IF EXISTS tenant_private_read ON realtime.messages;
+    CREATE POLICY tenant_private_read
+      ON realtime.messages FOR SELECT TO viewer, editor, authenticated
+      USING (extension IN ('broadcast', 'presence') AND realtime.topic() NOT LIKE 'user:%');
+    DROP POLICY IF EXISTS tenant_private_write ON realtime.messages;
+    CREATE POLICY tenant_private_write
+      ON realtime.messages FOR INSERT TO viewer, editor, authenticated
+      WITH CHECK (extension IN ('broadcast', 'presence') AND realtime.topic() NOT LIKE 'user:%');
+    DROP POLICY IF EXISTS tenant_owner_write_guard ON realtime.messages;
+    CREATE POLICY tenant_owner_write_guard
+      ON realtime.messages AS RESTRICTIVE FOR INSERT TO PUBLIC
+      WITH CHECK (realtime.topic() NOT LIKE 'user:%');
+    GRANT USAGE ON SCHEMA realtime TO viewer, editor, authenticated;
+    GRANT SELECT, INSERT ON realtime.messages TO viewer, editor, authenticated;
   END IF;
 
   -- Stop streaming DELETE events for tenant tables. Realtime does not apply RLS
@@ -111,36 +134,29 @@ $$;
 """
 
 
-def apply_tenant(tenant: Tenant, env: dict[str, str]) -> None:
-    db_name = tenant.resolve_db_name(env)
-    password = env.get(tenant.env_key("ADMIN_PASSWORD"), "")
-    require_compose_success(
-        compose(
-            "exec",
-            "-T",
-            "-e",
-            f"PGPASSWORD={password}",
-            tenant.db_host,
-            "psql",
-            "-X",
-            "-w",
-            "--set=ON_ERROR_STOP=1",
-            "-U",
-            "supabase_admin",
-            "-d",
-            db_name,
-            "-c",
-            realtime_permissions_sql(tenant),
-        ),
-        f"apply realtime permissions for {tenant.id}",
-    )
-    print(f"PASS: Realtime permissions applied for {tenant.id} in {db_name}")
+def apply_tenant(tenant: dict) -> None:
+    command = [
+        "docker", "compose", *compose_prefix(), "exec", "-T",
+        tenant["db_host"], "psql", "-U", "supabase_admin", "-d", tenant["db_database"],
+        "-X", "--set=ON_ERROR_STOP=1", "--file=-",
+    ]
+    result = subprocess.run(command, cwd=PROJECT_DIR, input=realtime_permissions_sql(),
+                            capture_output=True, text=True, timeout=90)
+    require_compose_success(result, f"applying Realtime permissions for {tenant['id']}")
+    print(f"PASS: Realtime permissions applied for {tenant['id']}")
 
 
 def main() -> int:
-    env = load_env()
-    for tenant in load_tenants():
-        apply_tenant(tenant, env)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tenant-id")
+    args = parser.parse_args()
+    tenants = tenant_configs()
+    if args.tenant_id:
+        tenants = [tenant for tenant in tenants if tenant["id"] == args.tenant_id]
+        if not tenants:
+            parser.error("Unknown project")
+    for tenant in tenants:
+        apply_tenant(tenant)
     return 0
 
 

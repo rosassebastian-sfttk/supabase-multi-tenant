@@ -15,7 +15,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from common import load_env
+from common import load_env, tenant_configs, tenant_env
 from realtime_admin import (
     RealtimeAdminClient,
     drop_tenant_publication,
@@ -23,17 +23,18 @@ from realtime_admin import (
     drop_tenant_replication_slots,
     slot_name_for,
 )
-from tenant_catalog import find_tenant, tenant_ids
+from register_realtime_tenants import list_tenant_ids
 
 
 def get_tenant_db_config(tenant_id: str, env: dict[str, str]) -> dict[str, str] | None:
-    tenant = find_tenant(tenant_id)
+    tenant = next((item for item in tenant_configs() if item["id"] == tenant_id), None)
     if tenant is None:
         return None
+    values = tenant_env(tenant)
     return {
-        "db_host": tenant.db_host,
-        "db_name": tenant.resolve_db_name(env),
-        "db_password": env[tenant.env_key("ADMIN_PASSWORD")],
+        "db_host": tenant["db_host"],
+        "db_name": tenant["db_database"],
+        "db_password": values[f"{tenant['tenant_prefix']}_ADMIN_PASSWORD"],
         "db_user": "supabase_admin",
     }
 
@@ -86,10 +87,6 @@ def unregister_tenant(
     return deleted
 
 
-def list_tenant_ids() -> list[str]:
-    return tenant_ids()
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -115,7 +112,7 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    selected_ids = args.tenant_ids if args.tenant_ids else tenant_ids()
+    selected_ids = args.tenant_ids if args.tenant_ids else list_tenant_ids()
 
     try:
         env = load_env()

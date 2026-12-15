@@ -5,16 +5,40 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PROJECT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 cd "$PROJECT_DIR"
 
+case "${1:-help}" in
+  env|check|deps|help|--help|-h)
+    ;;
+  *)
+    if [ "${POC_PROJECT_LOCKED:-}" != "1" ]; then
+      exec python3 scripts/with_project_lock.py "$@"
+    fi
+    ;;
+esac
+
 PROJECT_NAME=supabase-multitenant-dev
 ENV_FILE="$PROJECT_DIR/.env.dev"
 
 compose() {
+  POC_STACK=full python3 scripts/project_compose.py render
   docker compose \
     --project-name "$PROJECT_NAME" \
     --env-file "$ENV_FILE" \
     --file compose.yaml \
     --file compose.full.yaml \
+    --file .projects/compose.generated.json \
     "$@"
+}
+
+project_services() {
+  POC_STACK=full python3 scripts/project_compose.py services
+}
+
+project_ids() {
+  PYTHONPATH="$PROJECT_DIR/scripts" POC_STACK=full python3 -c 'from project_registry import list_projects; print(" ".join(project["id"] for project in list_projects()))'
+}
+
+project_postgres_services() {
+  PYTHONPATH="$PROJECT_DIR/scripts" POC_STACK=full python3 -c 'from project_registry import list_projects; print(" ".join(project["service_names"]["postgres"] for project in list_projects()))'
 }
 
 require_env() {
@@ -39,9 +63,13 @@ check_prerequisites() {
     echo "Node.js 20 or newer is required." >&2
     exit 1
   }
-  python3 - <<'PY'
+  PYTHONPATH="$PROJECT_DIR/scripts" python3 - <<'PY'
 import socket
-for hostname in ("poc-a.localhost", "poc-b.localhost"):
+from project_registry import list_projects
+
+hostnames = ["poc-a.localhost", "poc-b.localhost"]
+hostnames.extend(f"{project['id']}.localhost" for project in list_projects())
+for hostname in hostnames:
     addresses = {item[4][0] for item in socket.getaddrinfo(hostname, None)}
     if not addresses or any(not address.startswith(("127.", "::1")) for address in addresses):
         raise SystemExit(f"{hostname} must resolve only to loopback addresses; got {addresses}")
@@ -69,14 +97,16 @@ case "${1:-help}" in
     require_env
     check_prerequisites
     compose config --quiet
+    dynamic_services=$(project_services)
     compose up -d --wait metadata-db control-db postgres-a postgres-b supavisor realtime rustfs imgproxy
     POC_STACK=full python3 scripts/ensure_bucket.py
-    compose up -d --wait auth-a auth-b rest-a rest-b storage meta-a meta-b functions-a functions-b studio-a studio-b api-gw test-client
-    POC_STACK=full python3 scripts/control_plane.py register
-    POC_STACK=full python3 scripts/apply_realtime_permissions.py
-    POC_STACK=full python3 scripts/verify_realtime.py
-    POC_STACK=full python3 scripts/control_plane.py snapshot
+    compose up -d --wait auth-a auth-b rest-a rest-b storage meta-a meta-b functions-a functions-b studio-a studio-b test-client $dynamic_services
+    POC_STACK=full python3 scripts/prepare_projects.py
+    POC_STACK=full python3 scripts/register_tenants.py --repeat
+    POC_STACK=full python3 scripts/register_storage_tenants.py --repeat
     POC_STACK=full python3 scripts/prepare_test_fixtures.py
+    POC_STACK=full python3 scripts/register_realtime_tenants.py --repeat
+    compose up -d --wait --no-deps --force-recreate api-gw
     echo "PASS: Project A and B services are running"
     echo "Project A API: http://poc-a.localhost:18000"
     echo "Project B API: http://poc-b.localhost:18000"
@@ -87,17 +117,36 @@ case "${1:-help}" in
     require_env
     check_prerequisites
     compose config --quiet
-    POC_STACK=full python3 scripts/control_plane.py restore
-    POC_STACK=full python3 scripts/control_plane.py register --repeat
-    POC_STACK=full python3 scripts/apply_realtime_permissions.py
-    POC_STACK=full python3 scripts/verify_realtime.py
+    POC_STACK=full python3 scripts/register_tenants.py --repeat
+    POC_STACK=full python3 scripts/register_storage_tenants.py --repeat
     POC_STACK=full python3 scripts/prepare_test_fixtures.py
+    POC_STACK=full python3 scripts/register_realtime_tenants.py --repeat
+    POC_STACK=full python3 scripts/verify_realtime.py --database-only
+    POC_STACK=full python3 scripts/prepare_projects.py
     POC_STACK=full python3 scripts/verify.py
     node scripts/verify_services.mjs --phase all
-    compose restart --timeout 30 postgres-a postgres-b
-    compose up -d --wait postgres-a postgres-b
+    for project_id in poc-a poc-b; do
+      node scripts/verify_project.mjs --id "$project_id" --phase realtime
+    done
+    dynamic_project_ids=$(project_ids)
+    for project_id in $dynamic_project_ids; do
+      POC_STACK=full python3 scripts/verify_project_sql.py --id "$project_id"
+      studio_port=$(POC_STACK=full python3 scripts/project_compose.py studio-port "$project_id")
+      PROJECT_STUDIO_PORT="$studio_port" node scripts/verify_project.mjs --id "$project_id" --phase all
+    done
+    dynamic_postgres=$(project_postgres_services)
+    compose restart --timeout 30 postgres-a postgres-b $dynamic_postgres
+    compose up -d --wait postgres-a postgres-b $dynamic_postgres
+    POC_STACK=full python3 scripts/verify_realtime.py --wait-for-recovery --database-only
     node scripts/verify_services.mjs --phase persistence
-    POC_STACK=full python3 scripts/control_plane.py snapshot
+    for project_id in poc-a poc-b; do
+      node scripts/verify_project.mjs --id "$project_id" --phase realtime
+    done
+    for project_id in $dynamic_project_ids; do
+      studio_port=$(POC_STACK=full python3 scripts/project_compose.py studio-port "$project_id")
+      PROJECT_STUDIO_PORT="$studio_port" node scripts/verify_project.mjs --id "$project_id" --phase persistence
+      PROJECT_STUDIO_PORT="$studio_port" node scripts/verify_project.mjs --id "$project_id" --phase realtime
+    done
     echo "PASS: SQL, Auth, REST/RLS, GraphQL, pgvector, Storage/RustFS, Realtime, Edge Functions, and persistence checks passed"
     ;;
   ps)
@@ -115,18 +164,8 @@ case "${1:-help}" in
     ;;
   down)
     require_env
-    compose down --remove-orphans
+    compose down
     echo "Stopped and removed only the $PROJECT_NAME containers and network; named volumes were retained."
-    ;;
-  unregister-realtime)
-    require_env
-    shift
-    POC_STACK=full python3 scripts/unregister_realtime_tenants.py --ignore-missing "$@"
-    ;;
-  control-plane)
-    require_env
-    shift
-    POC_STACK=full python3 scripts/control_plane.py "$@"
     ;;
   help|--help|-h)
     cat <<'HELP'
@@ -142,8 +181,6 @@ Usage: scripts/full-stack.sh <command>
   logs     Show logs, optionally filtered by service name
   stop     Stop this stack while keeping its containers and volumes
   down     Remove this stack's containers and network, retaining all named volumes
-  unregister-realtime [--cleanup]  Remove A/B Realtime tenant registrations; --cleanup also drops slots, publication and realtime schema
-  control-plane <cmd> [args]      Orchestrate tenant lifecycle (register|unregister|verify|list|snapshot|restore)
 
 The SQL-only PoC continues to use `docker compose up` and its separate `.env` file.
 HELP

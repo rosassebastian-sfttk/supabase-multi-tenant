@@ -33,6 +33,7 @@ and unregistering a missing tenant returns False without raising.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from typing import Any
@@ -56,7 +57,12 @@ def sanitize_for_slot(value: str) -> str:
 
 def slot_name_for(tenant_id: str) -> str:
     """Default logical replication slot name for a Realtime tenant."""
-    return f"supabase_realtime_replication_slot_{sanitize_for_slot(tenant_id)}"
+    name = f"supabase_realtime_replication_slot_{sanitize_for_slot(tenant_id)}"
+    # Realtime appends an underscore to the configured slot name.
+    if len(name) > 62:
+        digest = hashlib.sha256(tenant_id.encode()).hexdigest()[:16]
+        return f"{name[:45]}_{digest}"
+    return name
 
 
 def publication_name_for(tenant_id: str) -> str:
@@ -330,7 +336,12 @@ def drop_tenant_replication_slots(
         raise ValueError(f"Invalid tenant id for slot cleanup: {tenant_id}")
 
     if slot_name is not None:
-        sql = f"SELECT pg_drop_replication_slot('{slot_name}') WHERE EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = '{slot_name}');"
+        if not re.fullmatch(r"[a-z0-9_]+", slot_name):
+            raise ValueError("Invalid replication slot name")
+        sql = (
+            "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots "
+            f"WHERE slot_name IN ('{slot_name}', '{slot_name}_');"
+        )
     else:
         sql = f"""
         SELECT pg_drop_replication_slot(slot_name)

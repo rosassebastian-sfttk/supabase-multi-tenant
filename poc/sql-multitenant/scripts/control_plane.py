@@ -20,7 +20,42 @@ import register_realtime_tenants
 import register_storage_tenants
 import register_tenants
 import unregister_realtime_tenants
-from tenant_catalog import tenant_ids
+from register_realtime_tenants import list_tenant_ids as tenant_ids
+
+
+def register_single(module, tenant_id, env):
+    import os
+    import subprocess
+    subprocess.run([sys.executable, str(Path(__file__).parent / f"{module.__name__}.py"),
+                    "--tenant-id", tenant_id], check=True, env=os.environ)
+
+
+def config_for(tenant_id):
+    from common import tenant_configs, tenant_env
+    config = next(item for item in tenant_configs() if item["id"] == tenant_id)
+    return config, tenant_env(config)
+
+
+def verify_supavisor(tenant_id, env):
+    config, values = config_for(tenant_id)
+    config["db_database"] = values.get(config["db_database_env"], config["db_database"])
+    register_tenants.validate_tenant(config, values)
+
+
+def verify_storage(tenant_id, env):
+    config, values = config_for(tenant_id)
+    register_storage_tenants.verify_tenant(config, values)
+
+
+def delete_supavisor(tenant_id, env):
+    from common import admin_request
+    status, _ = admin_request("DELETE", f"/api/tenants/{tenant_id}", env["SUPAVISOR_API_JWT_SECRET"])
+    return status in (200, 204)
+
+
+def delete_storage(tenant_id, env):
+    status, _ = register_storage_tenants.api_request("DELETE", f"/tenants/{tenant_id}", env)
+    return status in (200, 204)
 
 
 def known_tenant_ids(selected: list[str] | None) -> list[str]:
@@ -45,11 +80,11 @@ def register(tenant_ids: list[str] | None, env: dict[str, str], *, repeat: bool 
 
     for round_number in range(1, rounds + 1):
         for tenant_id in ids:
-            register_tenants.register_tenant(tenant_id, env)
+            register_single(register_tenants, tenant_id, env)
             print(f"PASS: Supavisor tenant {tenant_id} registered (round {round_number})")
 
         for tenant_id in ids:
-            register_storage_tenants.register_tenant(tenant_id, env)
+            register_single(register_storage_tenants, tenant_id, env)
             print(f"PASS: Storage tenant {tenant_id} registered (round {round_number})")
 
         for tenant_id in ids:
@@ -83,7 +118,7 @@ def unregister(
 
     for tenant_id in ids:
         try:
-            deleted = register_storage_tenants.unregister_tenant(tenant_id, env)
+            deleted = delete_storage(tenant_id, env)
             print(
                 f"PASS: Storage tenant {tenant_id} "
                 f"{'unregistered' if deleted else 'was not registered'}"
@@ -96,7 +131,7 @@ def unregister(
 
     for tenant_id in ids:
         try:
-            deleted = register_tenants.unregister_tenant(tenant_id, env)
+            deleted = delete_supavisor(tenant_id, env)
             if deleted:
                 print(f"PASS: Supavisor tenant {tenant_id} unregistered")
             else:
@@ -122,11 +157,11 @@ def verify(tenant_ids: list[str] | None, env: dict[str, str]) -> None:
     realtime_client.wait_for_api()
 
     for tenant_id in ids:
-        register_tenants.verify_tenant(tenant_id, env)
+        verify_supavisor(tenant_id, env)
         print(f"PASS: Supavisor tenant {tenant_id} is healthy")
 
     for tenant_id in ids:
-        register_storage_tenants.verify_tenant_by_id(tenant_id, env)
+        verify_storage(tenant_id, env)
         print(f"PASS: Storage tenant {tenant_id} is healthy")
 
     for tenant_id in ids:
@@ -151,12 +186,12 @@ def list_tenants(env: dict[str, str]) -> None:
         supavisor_status = "unknown"
         storage_status = "unknown"
         try:
-            register_tenants.verify_tenant(tenant_id, env)
+            verify_supavisor(tenant_id, env)
             supavisor_status = "yes"
         except RuntimeError:
             supavisor_status = "no"
         try:
-            register_storage_tenants.verify_tenant_by_id(tenant_id, env)
+            verify_storage(tenant_id, env)
             storage_status = "yes"
         except RuntimeError:
             storage_status = "no"
@@ -177,36 +212,17 @@ def snapshot(tenant_ids: list[str] | None, env: dict[str, str], path: str) -> No
     print(f"PASS: catalog snapshot written to {path}")
 
 
-def restore(tenant_ids: list[str] | None, env: dict[str, str], path: str) -> None:
+def restore(tenant_ids: list[str] | None, env: dict[str, str], path: str | None = None) -> None:
     """Re-register any tenants from the catalog that are missing."""
     ids = known_tenant_ids(tenant_ids)
-    catalog_path = Path(path)
-    if not catalog_path.is_file():
-        print(f"PASS: no catalog snapshot found at {path}; nothing to restore")
-        return
+    if path and Path(path).is_file():
+        catalog = json.loads(Path(path).read_text(encoding="utf-8"))
+        ids = [tenant_id for tenant_id in ids if tenant_id in catalog.get("tenants", [])]
 
-    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
-    catalog_ids = [tid for tid in catalog.get("tenants", []) if tid in ids]
-
-    realtime_client = RealtimeAdminClient(
-        api_jwt_secret=env["REALTIME_API_JWT_SECRET"],
-        admin_port=env.get("REALTIME_ADMIN_PORT", "14001"),
-    )
-    realtime_client.wait_for_api()
-    realtime_registered = {
-        t.get("external_id") for t in realtime_client.list_tenants()
-    }
-
-    missing = [tid for tid in catalog_ids if tid not in realtime_registered]
-    if not missing:
-        print("PASS: all catalog tenants are already registered")
-        return
-
-    for tenant_id in missing:
-        register_tenants.register_tenant(tenant_id, env)
-        register_storage_tenants.register_tenant(tenant_id, env)
-        register_realtime_tenants.register_tenant(tenant_id, env, realtime_client)
-        print(f"PASS: restored {tenant_id} from catalog")
+    # Reconcile all services, including when only Storage or Supavisor lost its registration.
+    register(ids, env)
+    for tenant_id in ids:
+        print(f"PASS: restored {tenant_id} from the project catalog")
 
 
 def main() -> int:
@@ -257,7 +273,7 @@ def main() -> int:
         elif args.command == "snapshot":
             snapshot(args.tenant_ids, env, args.catalog or default_catalog_path(env))
         elif args.command == "restore":
-            restore(args.tenant_ids, env, args.catalog or default_catalog_path(env))
+            restore(args.tenant_ids, env, args.catalog)
     except Exception as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1

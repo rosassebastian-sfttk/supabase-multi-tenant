@@ -1,68 +1,90 @@
 #!/usr/bin/env python3
-"""Verify Realtime tenant registration, health, and idempotent cleanup."""
-
-from __future__ import annotations
+"""Verify actual Realtime delivery for catalog projects."""
 
 import argparse
+import os
+import subprocess
 import sys
+import time
 
-from common import compose, load_env, require_compose_success
-from realtime_admin import RealtimeAdminClient
-from tenant_catalog import tenant_ids
-
-
-def verify_tenants(client: RealtimeAdminClient, tenant_ids: tuple[str, ...]) -> None:
-    registered = {tenant.get("external_id") for tenant in client.list_tenants()}
-    for tenant_id in tenant_ids:
-        if tenant_id not in registered:
-            raise RuntimeError(f"Realtime tenant {tenant_id} is not registered")
-        if not client.wait_for_tenant_healthy(tenant_id):
-            raise RuntimeError(f"Realtime tenant {tenant_id} is not healthy")
-        print(f"PASS: Realtime tenant {tenant_id} is registered and healthy")
+from common import PROJECT_DIR, compose, load_env, require_compose_success, tenant_configs
+from project_registry import get_project
+from realtime_admin import RealtimeAdminClient, slot_name_for
 
 
-def restart_realtime(timeout: int = 120) -> None:
-    print("Restarting realtime container...")
-    require_compose_success(compose("restart", "--timeout", "30", "realtime", timeout=timeout), "restarting realtime")
-    print("PASS: realtime container restarted")
+def wait_for_recovery(configs: dict, selected: list[str], timeout: int = 180) -> None:
+    """Wait for Realtime to reconnect its database pools and CDC slots after a restart."""
+    env = load_env()
+    client = RealtimeAdminClient(api_jwt_secret=env["REALTIME_API_JWT_SECRET"],
+                                 admin_port=env.get("REALTIME_ADMIN_PORT", "14001"))
+    deadline = time.monotonic() + timeout
+    pending = set(selected)
+    while pending and time.monotonic() < deadline:
+        for project_id in list(pending):
+            tenant = configs[project_id]
+            slot = slot_name_for(project_id)
+            query = f"SELECT EXISTS (SELECT 1 FROM pg_replication_slots WHERE active AND slot_name IN ('{slot}', '{slot}_'))"
+            result = compose("exec", "-T", tenant["db_host"], "psql", "-U", "supabase_admin",
+                             "-d", tenant["db_database"], "-X", "-At", "-c", query)
+            if result.returncode == 0 and result.stdout.strip() == "t":
+                try:
+                    if client.tenant_is_healthy(project_id):
+                        pending.remove(project_id)
+                        print(f"PASS: {project_id} Realtime database and CDC slot recovered", flush=True)
+                except RuntimeError:
+                    pass
+        if pending:
+            time.sleep(2)
+    if pending:
+        raise RuntimeError(f"Realtime recovery timed out for {sorted(pending)}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "tenant_ids",
-        nargs="*",
-        help="tenant ids to verify (default: all catalog tenants)",
-    )
-    parser.add_argument(
-        "--restart",
-        action="store_true",
-        help="restart the realtime container and verify tenant persistence",
-    )
+    parser.add_argument("tenant_ids", nargs="*")
+    parser.add_argument("--restart", action="store_true")
+    parser.add_argument("--database-only", action="store_true")
+    parser.add_argument("--wait-for-recovery", action="store_true")
     args = parser.parse_args()
-
-    selected_ids = tuple(args.tenant_ids if args.tenant_ids else tenant_ids())
-
+    known = {tenant["id"] for tenant in tenant_configs()}
+    selected = args.tenant_ids or sorted(known)
+    if set(selected) - known:
+        parser.error("Unknown project")
     try:
-        env = load_env()
-        client = RealtimeAdminClient(
-            api_jwt_secret=env["REALTIME_API_JWT_SECRET"],
-            admin_port=env.get("REALTIME_ADMIN_PORT", "14001"),
-        )
-        client.wait_for_api()
-
-        verify_tenants(client, selected_ids)
-        print("PASS: all requested Realtime tenants are registered and healthy")
-
         if args.restart:
-            restart_realtime()
-            client.wait_for_api()
-            verify_tenants(client, selected_ids)
-            print("PASS: Realtime tenants persisted across realtime container restart")
+            require_compose_success(compose("restart", "--timeout", "30", "realtime", timeout=120),
+                                    "restarting Realtime")
+        configs = {tenant["id"]: tenant for tenant in tenant_configs()}
+        if args.wait_for_recovery:
+            wait_for_recovery(configs, selected)
+        for project_id in selected:
+            tenant = configs[project_id]
+            sql = """
+              SELECT NOT pubdelete AND pubinsert AND pubupdate AND pubtruncate
+                AND EXISTS (SELECT 1 FROM pg_publication_tables
+                  WHERE pubname = 'supabase_realtime' AND schemaname = 'public'
+                    AND tablename = 'tenant_owned_records')
+              FROM pg_publication WHERE pubname = 'supabase_realtime';
+            """
+            result = compose("exec", "-T", tenant["db_host"], "psql", "-U", "supabase_admin",
+                             "-d", tenant["db_database"], "-X", "-At", "--set=ON_ERROR_STOP=1",
+                             "-c", sql)
+            require_compose_success(result, f"checking publication for {project_id}")
+            if result.stdout.strip() != "t":
+                raise RuntimeError(f"Incorrect Realtime publication for {project_id}")
+            print(f"PASS: {project_id} publication excludes DELETE")
+            if args.database_only:
+                continue
+            project = get_project(project_id)
+            env = os.environ.copy()
+            if project:
+                env["PROJECT_STUDIO_PORT"] = str(project["studio_port"])
+            subprocess.run(["node", "scripts/verify_project.mjs", "--id", project_id, "--phase", "realtime"],
+                           cwd=PROJECT_DIR, env=env, check=True, timeout=180)
+        return 0
     except Exception as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1
-    return 0
 
 
 if __name__ == "__main__":

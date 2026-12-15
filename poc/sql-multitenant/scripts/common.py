@@ -31,6 +31,8 @@ def compose_prefix() -> list[str]:
             "compose.yaml",
             "--file",
             "compose.full.yaml",
+            "--file",
+            ".projects/compose.generated.json",
         ]
     return []
 
@@ -53,6 +55,47 @@ def load_env() -> dict[str, str]:
             continue
         values[key.strip()] = value.strip()
 
+    return values
+
+
+def tenant_configs(base_configs: tuple[dict[str, Any], ...] | None = None) -> list[dict[str, Any]]:
+    from project_registry import base_tenant_configs
+
+    configs = [dict(config) for config in (base_configs if base_configs is not None else base_tenant_configs())]
+    if base_configs is None and ENV_FILE.name != ".env.dev":
+        for config in configs:
+            config["db_database"] = f"project_{config['suffix'].lower()}"
+            config["db"] = config["db_database"]
+        return configs
+    if ENV_FILE.name != ".env.dev":
+        return configs
+    shared = load_env()
+    for config in configs:
+        config["db_database"] = shared.get(config["db_database_env"], config["db_database"])
+        config["db"] = config["db_database"]
+
+    from project_registry import list_projects, tenant_config
+
+    for project in list_projects():
+        config = tenant_config(project)
+        config["db_database_env"] = f"{config['tenant_prefix']}_DB_NAME"
+        config["host"] = config["db_host"]
+        config["db"] = config["db_database"]
+        configs.append(config)
+    return configs
+
+
+def tenant_env(config: dict[str, Any]) -> dict[str, str]:
+    values = load_env()
+    secret_ref = config.get("secret_ref")
+    if secret_ref:
+        from project_registry import PROJECT_DIR
+
+        secret_path = PROJECT_DIR / secret_ref
+        secrets = json.loads(secret_path.read_text(encoding="utf-8"))
+        if not isinstance(secrets, dict) or any(not isinstance(value, str) for value in secrets.values()):
+            raise RuntimeError(f"Invalid private credential file for {config['id']}")
+        values.update(secrets)
     return values
 
 

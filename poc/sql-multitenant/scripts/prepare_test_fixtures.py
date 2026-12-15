@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import subprocess
 
@@ -18,10 +19,30 @@ BEGIN
 END
 $$;
 
--- RLS policies and REPLICA IDENTITY are now defined in the per-project SQL
--- files (full-stack-project-a.sql / full-stack-project-b.sql). This script only
--- ensures the Realtime publication includes tenant_owned_records and refreshes
--- the PostgREST schema cache.
+ALTER TABLE public.tenant_owned_records ENABLE ROW LEVEL SECURITY;
+-- Private to the owner (ADR 0005): viewer reads, editor also writes.
+REVOKE ALL ON public.tenant_owned_records FROM authenticated;
+GRANT SELECT ON public.tenant_owned_records TO viewer, editor;
+GRANT INSERT, UPDATE, DELETE ON public.tenant_owned_records TO editor;
+DROP POLICY IF EXISTS tenant_owned_records_select ON public.tenant_owned_records;
+CREATE POLICY tenant_owned_records_select
+  ON public.tenant_owned_records FOR SELECT TO viewer, editor
+  USING ((SELECT auth.uid()) = owner_id);
+DROP POLICY IF EXISTS tenant_owned_records_insert ON public.tenant_owned_records;
+CREATE POLICY tenant_owned_records_insert
+  ON public.tenant_owned_records FOR INSERT TO editor
+  WITH CHECK ((SELECT auth.uid()) = owner_id);
+DROP POLICY IF EXISTS tenant_owned_records_update ON public.tenant_owned_records;
+CREATE POLICY tenant_owned_records_update
+  ON public.tenant_owned_records FOR UPDATE TO editor
+  USING ((SELECT auth.uid()) = owner_id)
+  WITH CHECK ((SELECT auth.uid()) = owner_id);
+DROP POLICY IF EXISTS tenant_owned_records_delete ON public.tenant_owned_records;
+CREATE POLICY tenant_owned_records_delete
+  ON public.tenant_owned_records FOR DELETE TO editor
+  USING ((SELECT auth.uid()) = owner_id);
+
+ALTER TABLE public.tenant_owned_records REPLICA IDENTITY FULL;
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
@@ -38,39 +59,17 @@ BEGIN
 END
 $$;
 
--- Private Realtime channels are authorized by RLS policies on realtime.messages.
--- Authenticated users may read and send broadcast/presence messages on private
--- channels in their own tenant database; anon users get no access.
--- Owner topics user:<id> are excluded: policies combine with OR, so a broad
--- policy here would let any user join another user's DELETE topic. Those topics
--- are governed only by tenant_owner_topic_select (apply_realtime_permissions.py).
-DO $$
-BEGIN
-  IF to_regclass('realtime.messages') IS NOT NULL THEN
-    DROP POLICY IF EXISTS poc_authenticated_private_read ON realtime.messages;
-    CREATE POLICY poc_authenticated_private_read
-      ON realtime.messages FOR SELECT TO authenticated
-      USING (
-        extension IN ('broadcast', 'presence')
-        AND realtime.topic() NOT LIKE 'user:%'
-      );
-
-    DROP POLICY IF EXISTS poc_authenticated_private_write ON realtime.messages;
-    CREATE POLICY poc_authenticated_private_write
-      ON realtime.messages FOR INSERT TO authenticated
-      WITH CHECK (
-        extension IN ('broadcast', 'presence')
-        AND realtime.topic() NOT LIKE 'user:%'
-      );
-  END IF;
-END
-$$;
-
 NOTIFY pgrst, 'reload schema';
 """
 
 
-def apply_sql(service: str, database: str, sql: str) -> None:
+def apply_sql(
+    service: str,
+    database: str,
+    sql: str,
+    user: str = "postgres",
+    variables: dict[str, str] | None = None,
+) -> None:
     command = [
         "docker",
         "compose",
@@ -80,12 +79,15 @@ def apply_sql(service: str, database: str, sql: str) -> None:
         service,
         "psql",
         "-U",
-        "postgres",
+        user,
         "-d",
         database,
         "-X",
         "--set=ON_ERROR_STOP=1",
     ]
+    for key, value in (variables or {}).items():
+        command.append(f"--set={key}={value}")
+    command.append("--file=-")
     result = subprocess.run(command, cwd=PROJECT_DIR, input=sql, capture_output=True, text=True, timeout=45)
     require_compose_success(result, f"preparing project fixtures in {service}")
 
@@ -99,11 +101,39 @@ def main() -> int:
             ("postgres-a", env.get("TENANT_A_DB_NAME", "project_a"), "a"),
             ("postgres-b", env.get("TENANT_B_DB_NAME", "project_b"), "b"),
         )
+        roles_sql = (PROJECT_DIR / "init" / "roles-viewer-editor.sql").read_text(encoding="utf-8")
+        storage_sql = (PROJECT_DIR / "init" / "storage-viewer-editor.sql").read_text(encoding="utf-8")
+
+        def install(service: str, database: str, project_sql: str, variables: dict[str, str] | None = None) -> None:
+            apply_sql(service, database, roles_sql)
+            apply_sql(service, database, project_sql, variables=variables)
+            apply_sql(service, database, storage_sql, user="supabase_admin")
+            apply_sql(service, database, SQL)
+            # Users created before Projects had their own login must not keep write access.
+            apply_sql(
+                service,
+                database,
+                "UPDATE auth.users SET role = 'viewer' WHERE role = 'authenticated';",
+                user="supabase_admin",
+            )
+
         for service, database, suffix in tenants:
             project_sql = (PROJECT_DIR / "init" / f"full-stack-project-{suffix}.sql").read_text(encoding="utf-8")
-            apply_sql(service, database, project_sql)
-            apply_sql(service, database, SQL)
+            install(service, database, project_sql)
             print(f"PASS: project, owner-scoped RLS, and Realtime fixtures installed in {database}")
+        if os.environ.get("POC_STACK") == "full":
+            from project_registry import list_projects
+
+            fixture_sql = (PROJECT_DIR / "init" / "project-test-fixtures.sql").read_text(encoding="utf-8")
+            for project in list_projects():
+                marker = "PROJECT_" + project["id"].replace("-", "_").upper() + "_ONLY"
+                install(
+                    project["service_names"]["postgres"],
+                    "postgres",
+                    fixture_sql,
+                    variables={"project_id": project["id"], "marker": marker, "embedding": "[0,0,1]"},
+                )
+                print(f"PASS: test-only GraphQL, pgvector, RLS, and Realtime fixtures installed for {project['id']}")
         return 0
     except Exception as error:
         print(f"FAIL: {error}", file=sys.stderr)
