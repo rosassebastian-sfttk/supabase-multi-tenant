@@ -4,7 +4,7 @@ This directory contains a reproducible Docker Compose environment for exercising
 
 ## Current implementation
 
-Project A and project B each have a dedicated Supabase PostgreSQL container, GoTrue Auth, PostgREST, postgres-meta, Studio, and Edge Runtime. Envoy, Supavisor, Realtime, Storage API, imgproxy, and RustFS are shared. Storage metadata and Realtime tenant configuration use separate internal control databases; project files live in RustFS under Storage-managed tenant paths. The SQL database in each dedicated project container is named `postgres`.
+Project A and project B each have a dedicated Supabase PostgreSQL container, GoTrue Auth, PostgREST, postgres-meta, Studio, and Edge Runtime. Envoy, Supavisor, Realtime, Storage API, imgproxy, and RustFS are shared. Storage metadata and Realtime tenant configuration use separate internal control databases; project files live in RustFS under Storage-managed tenant paths. Realtime tenant registration reads the same project catalog used for provisioning, and connects to each project's own PostgreSQL service. Newly provisioned catalog projects receive Realtime configuration automatically. The SQL database in each dedicated project container is named `postgres`.
 
 Authentication is independent for each Project. There is no central login or shared identity service. Each Project's GoTrue holds its own Users, passwords and signing keys, so Projects share no credentials and B refuses tokens issued by A. A User's Role is `viewer` or `editor`: GoTrue stores it on the User and puts it in the token's `role` claim, and each Project's database enforces it with its own `viewer` and `editor` Postgres roles.
 
@@ -101,7 +101,12 @@ Requirements: Docker Engine/Desktop with Compose v2, Python 3.10+, Node.js 20+, 
 ./scripts/full-stack.sh verify
 ```
 
-`env` creates `.env.dev` once, with unique A/B JWT keys and other random credentials, using mode `0600`; it refuses to overwrite an existing file and never prints secret values. The file is ignored by the directory's `.gitignore`. Keep the existing `.env` for the SQL-only PoC separate. The full-stack script always uses the fixed Compose project `supabase-multitenant-dev`, its own network, and its own named volumes.
+`env` creates `.env.dev` once, with unique A/B JWT keys and other random credentials, using mode `0600`; it refuses to overwrite an existing file and never prints secret values. The file is ignored by the directory's `.gitignore`. Keep the existing `.env` for the SQL-only PoC separate. The default Compose project is `supabase-multitenant-dev`, the default network is `supabase-multitenant-dev-net`, and named volumes are scoped to the Compose project. To run an isolated second stack, set distinct Compose and network names and choose unused host ports in its private `.env.dev`:
+
+```sh
+export POC_COMPOSE_PROJECT_NAME=supabase-multitenant-review
+export POC_NETWORK_NAME=supabase-multitenant-review-net
+```
 
 Useful operations:
 
@@ -123,12 +128,12 @@ A successful run checks:
 - Ownership: an `editor` manages only their own records and objects, a `viewer` only reads their own, and nobody can create or move one into another User's name.
 - Repeatable Supavisor tenant registration for A and B; session/transaction SQL routing; effective database, role, and project marker; rejection of invalid passwords, crossed credentials, changed usernames/database targets, and unknown tenants; per-tenant client limits; and recovery after Supavisor restart.
 - Separate A/B REST and GraphQL results; pgvector nearest-neighbor RPC; and owner-scoped RLS.
-- Realtime Broadcast, Presence, and a published Postgres Changes table; A received its unique CDC probe and B did not. The JS verifier waits for the server to confirm the Postgres Changes subscription before sending the probe. This follows the [Realtime Postgres Changes guidance](https://supabase.com/docs/guides/realtime/postgres-changes); the fixture's row access is still governed by its database RLS policies. Within each project, the verifier checks owner-scoped INSERT and UPDATE delivery using viewer and editor sessions. DELETE is excluded from Postgres Changes and delivered through a private Broadcast to the owner’s `user:<id>` channel. Other users are denied access to that channel.
+- Realtime Broadcast, Presence, and a published Postgres Changes table; A received its unique CDC probe and B did not. The JS verifier waits for the server to confirm the Postgres Changes subscription before sending the probe. This follows the [Realtime Postgres Changes guidance](https://supabase.com/docs/guides/realtime/postgres-changes); the fixture's row access is still governed by its database RLS policies. Within each project, the verifier checks owner-scoped INSERT and UPDATE delivery using viewer and editor sessions. DELETE is excluded from Postgres Changes and delivered through a private Broadcast to the owner’s `user:<id>` channel. Other users, expired JWTs, and tokens from another project must receive an authorization denial. Reapplying permissions twice preserves a seeded row and leaves one Realtime policy, trigger, function, publication, and publication member. Realtime delivery is checked again after PostgreSQL restarts.
 - Shared Storage tenant registration; uploads and reads for same-named private objects in A/B; rejection of a cross-project credential; RustFS persistence; image transformation through imgproxy; and server-derived host routing despite a spoofed forwarded-host header.
 - Project-specific Edge Function invocation, each querying its assigned REST/Postgres project; cross-project JWT rejection; Studio health; and denial of internal Realtime, Storage, and postgres-meta routes through the public gateway.
 - A/B project marker, Auth health, and Storage object availability after restarting both project PostgreSQL containers.
 
-The dynamically created `poc-c` project is verified with A and B by the full-stack suite. Its verification covers the same project-local signup, `viewer`/`editor` permissions, owner-scoped record and Storage policies, crossed-project Auth and REST rejection, SQL routing, REST/GraphQL/pgvector, same-topic Realtime Broadcast isolation, Edge Function routing, Studio/meta health, and persistence after a PostgreSQL restart. Repeating creation retains the same public-key fingerprint.
+The dynamically created `poc-c` project is verified with A and B by the full-stack suite. Its verification covers the same project-local signup, `viewer`/`editor` permissions, owner-scoped record and Storage policies, crossed-project Auth and REST rejection, SQL routing, REST/GraphQL/pgvector, same-topic Realtime Broadcast isolation, private-channel authorization, Edge Function routing, Studio/meta health, and persistence after a PostgreSQL restart. Repeating creation retains the same public-key fingerprint.
 
 The check scripts exit non-zero on a failed assertion. `verify` runs the SQL PoC verification plus service checks and database restart/persistence checks, then verifies every catalog project. It is a local functional suite, not load testing or security certification.
 

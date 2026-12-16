@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createClient } from '@supabase/supabase-js'
 
 const projectDir = resolve(import.meta.dirname, '..')
+const composeProjectName = process.env.POC_COMPOSE_PROJECT_NAME ?? 'supabase-multitenant-dev'
 const shared = parseEnv(await readFile(resolve(projectDir, '.env.dev'), 'utf8'))
 const projectId = argument('--id')
 const phase = argument('--phase') ?? 'all'
@@ -50,6 +51,12 @@ function assert(condition, message) {
 
 function pass(message) {
   console.log(`PASS: ${message}`)
+}
+
+function signHs256(secret, claims) {
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
+  const body = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode(claims)}`
+  return `${body}.${createHmac('sha256', secret).update(body).digest('base64url')}`
 }
 
 async function loadProject(id) {
@@ -235,16 +242,28 @@ function waitForEvent(received, marker, label) {
 function subscribe(channel, label) {
   return withTimeout(new Promise((resolvePromise, rejectPromise) => {
     const timeout = setTimeout(() => rejectPromise(new Error(`Realtime subscription timed out for ${label}`)), 15000)
-    channel.subscribe((status) => {
+    channel.subscribe((status, error) => {
       if (status === 'SUBSCRIBED') {
         clearTimeout(timeout)
         resolvePromise()
       } else if (['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'].includes(status)) {
         clearTimeout(timeout)
-        rejectPromise(new Error(`Realtime subscription failed for ${label}: ${status}`))
+        const detail = error?.message ? ` (${error.message})` : ''
+        const failure = new Error(`Realtime subscription failed for ${label}: ${status}${detail}`, { cause: error })
+        failure.status = status
+        rejectPromise(failure)
       }
     })
   }), `${label} subscription`, 16000)
+}
+
+function isAuthorizationDenial(error) {
+  const cause = error?.cause
+  const detail = [error?.message, cause?.message, cause?.reason, cause?.code, cause?.status]
+    .filter((value) => value !== undefined && value !== null)
+    .join(' ')
+  return error?.status === 'CHANNEL_ERROR' &&
+    /\b(?:401|403)\b|unauthori[sz]ed|not\s+authorized|permission|forbidden|policy|invalid.{0,20}jwt|jwt.{0,20}(?:invalid|expired|verif)|expired.{0,20}(?:token|jwt)|(?:token|jwt).{0,20}expired|\bJwtSignatureError\b|failed to validate jwt signature/i.test(detail)
 }
 
 async function verifyRealtime() {
@@ -327,9 +346,32 @@ async function verifyRealtimeOwnership() {
     .on('broadcast', { event: 'DELETE' }, ({ payload }) => viewerBroadcasts.push(payload))
   await subscribe(viewerChannel, 'viewer private channel')
   const forbidden = privateChannel(viewer, owner.user.id)
-  const denied = await subscribe(forbidden, 'foreign private channel').then(() => false, (error) =>
-    error.message.includes('CHANNEL_ERROR'))
-  assert(denied, 'A different user could join the owner private channel')
+  const foreignChannelError = await subscribe(forbidden, 'foreign private channel')
+    .then(() => null, (error) => error)
+  assert(isAuthorizationDenial(foreignChannelError),
+    `A different user did not receive an authorization denial for the owner channel: ${foreignChannelError?.message ?? 'subscription succeeded'}`)
+
+  const expiredClaims = JSON.parse(Buffer.from(owner.token.split('.')[1], 'base64url').toString('utf8'))
+  const now = Math.floor(Date.now() / 1000)
+  const expiredToken = signHs256(target.jwtSecret, { ...expiredClaims, iat: now - 600, exp: now - 60 })
+  const expiredClient = clientFor(target)
+  await expiredClient.realtime.setAuth(expiredToken)
+  const expiredChannel = privateChannel({ client: expiredClient }, owner.user.id)
+  const expiredChannelError = await subscribe(expiredChannel, 'expired JWT private channel')
+    .then(() => null, (error) => error)
+  assert(isAuthorizationDenial(expiredChannelError),
+    `An expired JWT did not receive an authorization denial: ${expiredChannelError?.message ?? 'subscription succeeded'}`)
+
+  const otherProject = projects.find((project) => project.id !== target.id)
+  assert(otherProject, `${target.id} has no second project for the crossed-token check`)
+  const otherAccount = await signIn(otherProject)
+  const crossedClient = clientFor(target)
+  await crossedClient.realtime.setAuth(otherAccount.token)
+  const crossedChannel = privateChannel({ client: crossedClient }, owner.user.id)
+  const crossedChannelError = await subscribe(crossedChannel, 'cross-project JWT private channel')
+    .then(() => null, (error) => error)
+  assert(isAuthorizationDenial(crossedChannelError),
+    `A ${otherProject.id} JWT did not receive an authorization denial in ${target.id}: ${crossedChannelError?.message ?? 'subscription succeeded'}`)
 
   for (const project of projects.filter((item) => item.id !== target.id)) {
     const account = await signIn(project)
@@ -383,7 +425,7 @@ async function verifyRealtimeOwnership() {
     assert(!events.some((event) => (event.new?.id ?? event.old?.id) === id),
       'Another project received a record change')
   }
-  pass(`${target.id} delivers RLS-filtered changes and private owner DELETE broadcasts`)
+  pass(`${target.id} delivers RLS-filtered changes and private owner DELETE broadcasts, and rejects foreign, expired, and cross-project channel credentials`)
 }
 
 async function waitForEventId(events, id, type, label) {
@@ -466,7 +508,7 @@ async function verifyGatewayStudioAndMeta() {
   assert(studio.ok, `${target.id} Studio did not respond successfully`)
 
   const compose = [
-    'compose', '--project-name', 'supabase-multitenant-dev', '--env-file', '.env.dev',
+    'compose', '--project-name', composeProjectName, '--env-file', '.env.dev',
     '--file', 'compose.yaml', '--file', 'compose.full.yaml', '--file', '.projects/compose.generated.json',
     'exec', '-T', target.metaService, 'node', '-e',
     "fetch('http://localhost:8080/health').then(response => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))",

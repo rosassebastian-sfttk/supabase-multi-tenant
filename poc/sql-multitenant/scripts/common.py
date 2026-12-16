@@ -24,7 +24,7 @@ def compose_prefix() -> list[str]:
     if os.environ.get("POC_STACK") == "full":
         return [
             "--project-name",
-            "supabase-multitenant-dev",
+            compose_project_name(),
             "--env-file",
             str(ENV_FILE),
             "--file",
@@ -35,6 +35,11 @@ def compose_prefix() -> list[str]:
             ".projects/compose.generated.json",
         ]
     return []
+
+
+def compose_project_name() -> str:
+    """Return the full-stack Compose name, with an isolated-test override."""
+    return os.environ.get("POC_COMPOSE_PROJECT_NAME", "supabase-multitenant-dev")
 
 
 def admin_api_base() -> str:

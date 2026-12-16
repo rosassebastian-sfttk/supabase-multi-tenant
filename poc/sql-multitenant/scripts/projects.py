@@ -13,7 +13,7 @@ from typing import Sequence
 
 os.environ["POC_STACK"] = "full"
 
-from common import PROJECT_DIR, load_env, tenant_env
+from common import PROJECT_DIR, compose_project_name, load_env, tenant_env
 from project_compose import render, validate_envoy
 from project_registry import (
     base_tenant_configs,
@@ -108,7 +108,7 @@ def compose(*arguments: str, timeout: int = 900) -> None:
             "docker",
             "compose",
             "--project-name",
-            "supabase-multitenant-dev",
+            compose_project_name(),
             "--env-file",
             ".env.dev",
             "--file",

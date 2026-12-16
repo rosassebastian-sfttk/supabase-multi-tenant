@@ -12,6 +12,7 @@ import textwrap
 from pathlib import Path
 from typing import Any
 
+from common import compose_project_name
 from project_registry import PROJECT_DIR, RUNTIME_DIR, ensure_layout, get_project, list_projects, load_secret, tenant_config
 
 
@@ -481,7 +482,7 @@ def validate_envoy() -> None:
         "docker",
         "compose",
         "--project-name",
-        "supabase-multitenant-dev",
+        compose_project_name(),
         "--env-file",
         ".env.dev",
         "--file",

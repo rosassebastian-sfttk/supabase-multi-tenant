@@ -6,6 +6,7 @@ import { resolve } from 'node:path'
 import { createClient } from '@supabase/supabase-js'
 
 const projectDir = resolve(import.meta.dirname, '..')
+const composeProjectName = process.env.POC_COMPOSE_PROJECT_NAME ?? 'supabase-multitenant-dev'
 const rolesSql = await readFile(resolve(projectDir, 'init/roles-viewer-editor.sql'), 'utf8')
 const env = parseEnv(await readFile(resolve(projectDir, '.env.dev'), 'utf8'))
 const phase = process.argv.includes('--phase')
@@ -146,7 +147,7 @@ function adminSql(tenant, sql, user = 'postgres') {
     [
       'compose',
       '--project-name',
-      'supabase-multitenant-dev',
+      composeProjectName,
       '--env-file',
       '.env.dev',
       '--file',
@@ -186,7 +187,7 @@ function internalAuth(tenant, path, headers = []) {
   const args = [
     'compose',
     '--project-name',
-    'supabase-multitenant-dev',
+    composeProjectName,
     '--env-file',
     '.env.dev',
     '--file',
@@ -1068,7 +1069,7 @@ function composeExec(service, args, input) {
     [
       'compose',
       '--project-name',
-      'supabase-multitenant-dev',
+      composeProjectName,
       '--env-file',
       '.env.dev',
       '--file',

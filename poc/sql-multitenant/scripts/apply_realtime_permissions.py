@@ -4,7 +4,8 @@
 The `init/` scripts only run when a Postgres volume is created empty. Volumes
 that already exist never receive grants or policies added later, so Realtime
 CDC can silently stop working on them. This script brings those databases up
-to date without dropping tables, rows, slots, or publications.
+to date without dropping tables, rows, slots, or publications. It also owns
+the tenant table's Realtime grants so fixtures can run before the role exists.
 
 Every statement is safe to run repeatedly:
 - GRANT and ALTER DEFAULT PRIVILEGES are naturally idempotent.
@@ -27,7 +28,7 @@ from common import PROJECT_DIR, compose_prefix, require_compose_success, tenant_
 
 def realtime_permissions_sql() -> str:
     """SQL that mirrors init/zz-fix-realtime-schema-permissions.sh and the
-    realtime_select policy from init/full-stack-project-{a,b}.sql."""
+    realtime_select policy for every catalog project."""
     return """
 DO $$
 BEGIN
@@ -47,6 +48,10 @@ BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.tables
              WHERE table_schema = 'public' AND table_name = 'tenant_owned_records') THEN
     GRANT SELECT ON public.tenant_owned_records TO supabase_realtime_admin;
+    -- Remove policies created by earlier A/B fixtures before converging on
+    -- the catalog-managed policy below.
+    DROP POLICY IF EXISTS tenant_owned_records_realtime_select_a ON public.tenant_owned_records;
+    DROP POLICY IF EXISTS tenant_owned_records_realtime_select_b ON public.tenant_owned_records;
     DROP POLICY IF EXISTS tenant_owned_records_realtime_select ON public.tenant_owned_records;
     CREATE POLICY tenant_owned_records_realtime_select
       ON public.tenant_owned_records FOR SELECT TO supabase_realtime_admin

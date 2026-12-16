@@ -82,15 +82,7 @@ CREATE POLICY tenant_owned_records_delete_b
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.tenant_owned_records TO authenticated;
 GRANT SELECT ON public.tenant_owned_records TO anon;
-GRANT SELECT ON public.tenant_owned_records TO supabase_realtime_admin;
-
--- Allow Realtime's replication role to read rows for CDC without needing
--- BYPASSRLS. Per-subscriber visibility is enforced by the policies above.
-DROP POLICY IF EXISTS tenant_owned_records_realtime_select_b ON public.tenant_owned_records;
-CREATE POLICY tenant_owned_records_realtime_select_b
-  ON public.tenant_owned_records FOR SELECT TO supabase_realtime_admin
-  USING (true);
-
 -- DELETE broadcast (trigger + realtime.messages policy) is installed for every
--- tenant in the catalog by scripts/apply_realtime_permissions.py, not here, so
--- dynamically registered tenants get the same behavior.
+-- catalog project by scripts/apply_realtime_permissions.py after its fixture
+-- table exists. Keeping Realtime grants out of this fixture also supports
+-- existing databases where the replication role has not been created yet.

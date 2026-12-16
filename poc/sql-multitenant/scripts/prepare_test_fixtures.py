@@ -69,6 +69,7 @@ def apply_sql(
     sql: str,
     user: str = "postgres",
     variables: dict[str, str] | None = None,
+    stage: str = "fixture SQL",
 ) -> None:
     command = [
         "docker",
@@ -76,6 +77,8 @@ def apply_sql(
         *compose_prefix(),
         "exec",
         "-T",
+        "--env",
+        f"PGAPPNAME=pr8-fixture-{stage.replace(' ', '-').lower()}",
         service,
         "psql",
         "-U",
@@ -88,8 +91,13 @@ def apply_sql(
     for key, value in (variables or {}).items():
         command.append(f"--set={key}={value}")
     command.append("--file=-")
-    result = subprocess.run(command, cwd=PROJECT_DIR, input=sql, capture_output=True, text=True, timeout=45)
-    require_compose_success(result, f"preparing project fixtures in {service}")
+    try:
+        result = subprocess.run(command, cwd=PROJECT_DIR, input=sql, capture_output=True, text=True, timeout=45)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(
+            f"{stage} timed out after {error.timeout}s in {service} while psql applied the fixture SQL"
+        ) from error
+    require_compose_success(result, f"applying {stage} in {service}")
 
 
 def main() -> int:
@@ -104,22 +112,29 @@ def main() -> int:
         roles_sql = (PROJECT_DIR / "init" / "roles-viewer-editor.sql").read_text(encoding="utf-8")
         storage_sql = (PROJECT_DIR / "init" / "storage-viewer-editor.sql").read_text(encoding="utf-8")
 
-        def install(service: str, database: str, project_sql: str, variables: dict[str, str] | None = None) -> None:
-            apply_sql(service, database, roles_sql)
-            apply_sql(service, database, project_sql, variables=variables)
-            apply_sql(service, database, storage_sql, user="supabase_admin")
-            apply_sql(service, database, SQL)
+        def install(
+            service: str,
+            database: str,
+            project_sql: str,
+            variables: dict[str, str] | None = None,
+            scope: str = "project",
+        ) -> None:
+            apply_sql(service, database, roles_sql, stage=f"{scope} viewer/editor role setup")
+            apply_sql(service, database, project_sql, variables=variables, stage=f"{scope} schema fixture")
+            apply_sql(service, database, storage_sql, user="supabase_admin", stage=f"{scope} Storage role setup")
+            apply_sql(service, database, SQL, stage=f"{scope} owner RLS and Realtime publication")
             # Users created before Projects had their own login must not keep write access.
             apply_sql(
                 service,
                 database,
                 "UPDATE auth.users SET role = 'viewer' WHERE role = 'authenticated';",
                 user="supabase_admin",
+                stage=f"{scope} legacy Auth role backfill",
             )
 
         for service, database, suffix in tenants:
             project_sql = (PROJECT_DIR / "init" / f"full-stack-project-{suffix}.sql").read_text(encoding="utf-8")
-            install(service, database, project_sql)
+            install(service, database, project_sql, scope=f"project-{suffix}")
             print(f"PASS: project, owner-scoped RLS, and Realtime fixtures installed in {database}")
         if os.environ.get("POC_STACK") == "full":
             from project_registry import list_projects
@@ -132,6 +147,7 @@ def main() -> int:
                     "postgres",
                     fixture_sql,
                     variables={"project_id": project["id"], "marker": marker, "embedding": "[0,0,1]"},
+                    scope=project["id"],
                 )
                 print(f"PASS: test-only GraphQL, pgvector, RLS, and Realtime fixtures installed for {project['id']}")
         return 0

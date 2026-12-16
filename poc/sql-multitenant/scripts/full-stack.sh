@@ -15,7 +15,7 @@ case "${1:-help}" in
     ;;
 esac
 
-PROJECT_NAME=supabase-multitenant-dev
+PROJECT_NAME=${POC_COMPOSE_PROJECT_NAME:-supabase-multitenant-dev}
 ENV_FILE="$PROJECT_DIR/.env.dev"
 
 compose() {
@@ -107,11 +107,14 @@ case "${1:-help}" in
     POC_STACK=full python3 scripts/prepare_test_fixtures.py
     POC_STACK=full python3 scripts/register_realtime_tenants.py --repeat
     compose up -d --wait --no-deps --force-recreate api-gw
+    api_port=$(sed -n 's/^API_GW_PORT=//p' "$ENV_FILE")
+    studio_a_port=$(sed -n 's/^STUDIO_A_PORT=//p' "$ENV_FILE")
+    studio_b_port=$(sed -n 's/^STUDIO_B_PORT=//p' "$ENV_FILE")
     echo "PASS: Project A and B services are running"
-    echo "Project A API: http://poc-a.localhost:18000"
-    echo "Project B API: http://poc-b.localhost:18000"
-    echo "Studio A:      http://127.0.0.1:18010"
-    echo "Studio B:      http://127.0.0.1:18020"
+    echo "Project A API: http://poc-a.localhost:${api_port:-18000}"
+    echo "Project B API: http://poc-b.localhost:${api_port:-18000}"
+    echo "Studio A:      http://127.0.0.1:${studio_a_port:-18010}"
+    echo "Studio B:      http://127.0.0.1:${studio_b_port:-18020}"
     ;;
   verify)
     require_env
