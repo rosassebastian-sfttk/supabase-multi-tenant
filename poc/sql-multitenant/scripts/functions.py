@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Publish, update, and roll back Edge Functions per project without editing Compose by hand.
+
+Examples:
+  python3 scripts/functions.py publish  --project poc-a --name hello --source ./my-fn
+  python3 scripts/functions.py update   --project poc-a --name hello --source ./my-fn-v2
+  python3 scripts/functions.py rollback --project poc-a --name hello
+  python3 scripts/functions.py list     --project poc-a
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import sys
+from pathlib import Path
+
+os.environ.setdefault("POC_STACK", "full")
+
+import function_catalog as catalog  # noqa: E402
+from function_catalog import (  # noqa: E402
+    active_dir,
+    active_version,
+    digest,
+    ensure_schema,
+    functions_service,
+    insert_version,
+    list_versions,
+    project_exists,
+    set_state,
+    validate_name,
+    version_dir,
+)
+from project_compose import render  # noqa: E402
+from project_registry import operator_lock  # noqa: E402
+from common import compose, require_compose_success  # noqa: E402
+from projects import ProvisioningError  # noqa: E402
+
+
+ENTRYPOINT = "index.ts"
+PROJECT_LIMIT = 48
+
+
+def validate_source(source: Path) -> Path:
+    source = source.resolve()
+    if not source.is_dir():
+        raise ValueError(f"Source folder does not exist: {source}")
+    if not (source / ENTRYPOINT).is_file():
+        raise ValueError(f"Source folder must contain {ENTRYPOINT}")
+    return source
+
+
+def copy_version(source: Path, target: Path) -> None:
+    if target.exists():
+        raise ValueError(f"Version folder already exists: {target}")
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    shutil.copytree(source, target, symlinks=False)
+    for path in target.rglob("*"):
+        path.chmod(0o755 if path.is_dir() else 0o644)
+
+
+def next_version(project_id: str, name: str) -> int:
+    versions = list_versions(project_id, name)
+    return (versions[-1]["version"] + 1) if versions else 1
+
+
+def serve(project_id: str, name: str, version: int) -> None:
+    """Point the served copy at a stored version and restart the project's functions container.
+
+    Served files are copied, not linked, so a stored version can never be changed in place.
+    """
+    source = version_dir(project_id, name, version)
+    target = active_dir(project_id, name)
+    staging = target.with_name(target.name + ".staging")
+    if staging.exists():
+        shutil.rmtree(staging)
+    shutil.copytree(source, staging)
+    if target.exists():
+        shutil.rmtree(target)
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    staging.rename(target)
+
+
+def restart_functions(project_id: str, name: str) -> None:
+    """Re-render Compose, recreate the project's functions container, and probe the served function.
+
+    A version counts as working only if the function answers through its container
+    (the Docker healthcheck alone does not prove the function loads).
+    """
+    service = functions_service(project_id)
+    render()
+    require_compose_success(compose("up", "-d", "--force-recreate", "--wait", service, timeout=240), f"Recreating {service}")
+    probe_function(service, name)
+
+
+def probe_function(service: str, name: str) -> None:
+    """Call the function from inside its container and fail on a server error.
+
+    The probe sends no secret: a 401 from VERIFY_JWT still proves the function loaded, and only 5xx or a
+    missing answer counts as a failed activation. The status code is the only thing printed.
+    """
+    script = (
+        "const r = await fetch('http://127.0.0.1:9000/" + name + "');"
+        " console.log(r.status); if (r.status >= 500) Deno.exit(1);"
+    )
+    result = compose("exec", "-T", service, "deno", "eval", script, timeout=60)
+    if result.returncode != 0:
+        raise RuntimeError(f"Function {name} did not answer correctly in {service}")
+
+
+def _activate(project_id: str, name: str, version: int) -> None:
+    serve(project_id, name, version)
+    restart_functions(project_id, name)
+
+
+def _restore(project_id: str, name: str, version: int) -> None:
+    """Best-effort return to a known-good version after a failed activation."""
+    try:
+        _activate(project_id, name, version)
+    except Exception as error:
+        raise RuntimeError(f"Could not restore v{version} of {name} after a failed update: {error}") from error
+
+
+def _publish_version(project_id: str, name: str, source: Path) -> int:
+    version = next_version(project_id, name)
+    target = version_dir(project_id, name, version)
+    copy_version(source, target)
+    sha = digest(target)
+    insert_version(project_id, name, version, "candidate", sha, target)
+    previous = active_version(project_id, name)
+    # Mark the new version active first so render() mounts it; the previous one is demoted only after success.
+    if previous:
+        set_state(project_id, name, previous["version"], "inactive")
+    set_state(project_id, name, version, "active")
+    try:
+        _activate(project_id, name, version)
+    except Exception:
+        set_state(project_id, name, version, "failed")
+        if previous:
+            set_state(project_id, name, previous["version"], "active")
+            _restore(project_id, name, previous["version"])
+        raise
+    return version
+
+
+def publish(project_id: str, name: str, source: Path) -> int:
+    """Create a new function, or add a version when the function already exists."""
+    ensure_schema()
+    validate_name(name)
+    if not project_exists(project_id):
+        raise ValueError(f"Unknown project {project_id}")
+    source = validate_source(source)
+    with operator_lock():
+        version = _publish_version(project_id, name, source)
+    print(f"Published {name} v{version} in {project_id}")
+    return version
+
+
+def update(project_id: str, name: str, source: Path) -> int:
+    """Add a new version and make it active. A failed update restores the previous active version."""
+    ensure_schema()
+    validate_name(name)
+    if active_version(project_id, name) is None:
+        raise ValueError(f"No active version of {name} in {project_id}; use publish first")
+    source = validate_source(source)
+    with operator_lock():
+        version = _publish_version(project_id, name, source)
+    print(f"Updated {name} in {project_id} to v{version}")
+    return version
+
+
+def rollback(project_id: str, name: str) -> int:
+    """Re-activate the version before the current active one."""
+    ensure_schema()
+    validate_name(name)
+    with operator_lock():
+        current = active_version(project_id, name)
+        if current is None:
+            raise ValueError(f"No active version of {name} in {project_id}")
+        candidates = [
+            item
+            for item in list_versions(project_id, name)
+            if item["version"] < current["version"] and item["state"] in {"inactive", "active"}
+        ]
+        if not candidates:
+            raise ValueError(f"No earlier working version of {name} in {project_id}")
+        target_version = candidates[-1]["version"]
+        set_state(project_id, name, current["version"], "inactive")
+        set_state(project_id, name, target_version, "active")
+        try:
+            _activate(project_id, name, target_version)
+        except Exception:
+            set_state(project_id, name, target_version, "inactive")
+            set_state(project_id, name, current["version"], "active")
+            _restore(project_id, name, current["version"])
+            raise
+    print(f"Rolled back {name} in {project_id} to v{target_version}")
+    return target_version
+
+
+def list_functions(project_id: str) -> None:
+    ensure_schema()
+    rows = catalog.all_versions(project_id)
+    if not rows:
+        print(f"No functions in {project_id}")
+        return
+    print(f"{'NAME':<24} {'VERSION':<8} {'STATE':<10} SHA256")
+    for item in rows:
+        print(f"{item['name']:<24} v{item['version']:<7} {item['state']:<10} {item['sha256'][:12]}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for command in ("publish", "update"):
+        sub = commands.add_parser(command)
+        sub.add_argument("--project", required=True)
+        sub.add_argument("--name", required=True)
+        sub.add_argument("--source", required=True, type=Path)
+    rollback_parser = commands.add_parser("rollback")
+    rollback_parser.add_argument("--project", required=True)
+    rollback_parser.add_argument("--name", required=True)
+    list_parser = commands.add_parser("list")
+    list_parser.add_argument("--project", required=True)
+    args = parser.parse_args()
+    try:
+        if args.command == "publish":
+            publish(args.project, args.name, args.source)
+        elif args.command == "update":
+            update(args.project, args.name, args.source)
+        elif args.command == "rollback":
+            rollback(args.project, args.name)
+        else:
+            list_functions(args.project)
+    except (ValueError, ProvisioningError, RuntimeError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

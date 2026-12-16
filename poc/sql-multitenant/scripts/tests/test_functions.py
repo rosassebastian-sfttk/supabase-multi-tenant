@@ -1,0 +1,224 @@
+"""Automated tests for the per-project Edge Functions CLI.
+
+Run with:  python3 -m unittest discover -s scripts/tests -v
+
+These tests use a temporary state directory and replace Docker Compose, the render step, and the
+in-container probe with fakes. They never print or read real secret values.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+os.environ.setdefault("POC_STACK", "full")
+
+import function_catalog as catalog  # noqa: E402
+import functions as cli  # noqa: E402
+import project_registry as registry  # noqa: E402
+
+
+class FakeStack:
+    """Stands in for Compose, render, and the in-container probe."""
+
+    def __init__(self) -> None:
+        self.recreated: list[str] = []
+        self.fail_probe_for: set[tuple[str, int]] = set()
+
+    def compose(self, *args: str, timeout: int = 60):
+        if args[:1] == ("up",):
+            self.recreated.append(args[-1])
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if args[:1] == ("exec",):
+            return SimpleNamespace(returncode=0, stdout="200", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+
+
+class FunctionsCliTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self._patches = [
+            mock.patch.object(registry, "STATE_DIR", root / ".projects"),
+            mock.patch.object(registry, "SECRET_DIR", root / ".projects" / "secrets"),
+            mock.patch.object(registry, "RUNTIME_DIR", root / ".projects" / "runtime"),
+            mock.patch.object(registry, "CATALOG", root / ".projects" / "catalog.sqlite3"),
+            mock.patch.object(catalog, "FUNCTIONS_DIR", root / ".projects" / "functions"),
+        ]
+        for patch in self._patches:
+            patch.start()
+        self.stack = FakeStack()
+        self._stack_patches = [
+            mock.patch.object(cli, "compose", side_effect=self.stack.compose),
+            mock.patch.object(cli, "render", return_value=None),
+            mock.patch.object(cli, "probe_function", side_effect=self._probe),
+            mock.patch.object(cli, "operator_lock", _no_lock),
+        ]
+        for patch in self._stack_patches:
+            patch.start()
+        self.sources = root / "src"
+        self.sources.mkdir()
+        registry.ensure_layout()
+        self._register_auto_project("poc-a")
+        self._register_auto_project("poc-b")
+        catalog.ensure_schema()
+
+    def tearDown(self) -> None:
+        for patch in self._stack_patches + self._patches:
+            patch.stop()
+        self._tmp.cleanup()
+
+    def _source(self, label: str) -> Path:
+        folder = self.sources / label
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "index.ts").write_text(
+            f'Deno.serve(() => new Response("{label}"));\n', encoding="utf-8"
+        )
+        return folder
+
+    def _probe(self, service: str, name: str) -> None:
+        # Fail only the (name, version) pairs listed in fail_probe_for, looking up the active version of
+        # the project that owns this service.
+        for project_id in ("poc-a", "poc-b", "poc-new"):
+            try:
+                owned = catalog.functions_service(project_id)
+            except ValueError:
+                continue
+            if owned != service:
+                continue
+            item = catalog.active_version(project_id, name)
+            if item and (name, item["version"]) in self.stack.fail_probe_for:
+                raise RuntimeError(f"Function {name} did not answer correctly in {service}")
+
+    def _active_version(self, project_id: str, name: str) -> int | None:
+        item = catalog.active_version(project_id, name)
+        return item["version"] if item else None
+
+    def _run(self, fn, *args) -> str:
+        buffer = StringIO()
+        with redirect_stdout(buffer):
+            fn(*args)
+        return buffer.getvalue()
+
+    # Same function name in A and B with different answers.
+
+    def test_same_name_in_a_and_b_keeps_separate_versions(self) -> None:
+        cli.publish("poc-a", "hello", self._source("a-v1"))
+        cli.publish("poc-b", "hello", self._source("b-v1"))
+        self.assertEqual(self._active_version("poc-a", "hello"), 1)
+        self.assertEqual(self._active_version("poc-b", "hello"), 1)
+        self.assertNotEqual(
+            catalog.digest(catalog.version_dir("poc-a", "hello", 1)),
+            catalog.digest(catalog.version_dir("poc-b", "hello", 1)),
+        )
+
+    def test_updating_a_does_not_change_b(self) -> None:
+        cli.publish("poc-a", "hello", self._source("a-v1"))
+        cli.publish("poc-b", "hello", self._source("b-v1"))
+        b_before = catalog.digest(catalog.active_dir("poc-b", "hello"))
+        cli.update("poc-a", "hello", self._source("a-v2"))
+        self.assertEqual(self._active_version("poc-a", "hello"), 2)
+        self.assertEqual(self._active_version("poc-b", "hello"), 1)
+        self.assertEqual(catalog.digest(catalog.active_dir("poc-b", "hello")), b_before)
+
+    def test_rollback_a_restores_previous_and_leaves_b(self) -> None:
+        cli.publish("poc-a", "hello", self._source("a-v1"))
+        cli.publish("poc-b", "hello", self._source("b-v1"))
+        cli.update("poc-a", "hello", self._source("a-v2"))
+        cli.rollback("poc-a", "hello")
+        self.assertEqual(self._active_version("poc-a", "hello"), 1)
+        self.assertEqual(self._active_version("poc-b", "hello"), 1)
+
+    # Failed update keeps the working version.
+
+    def test_failed_update_keeps_previous_active_version(self) -> None:
+        cli.publish("poc-a", "hello", self._source("a-v1"))
+        self.stack.fail_probe_for.add(("hello", 2))
+        with self.assertRaises(RuntimeError):
+            cli.update("poc-a", "hello", self._source("a-broken"))
+        self.assertEqual(self._active_version("poc-a", "hello"), 1)
+        states = {item["version"]: item["state"] for item in catalog.list_versions("poc-a", "hello")}
+        self.assertEqual(states[2], "failed")
+
+    def test_update_requires_existing_function(self) -> None:
+        with self.assertRaises(ValueError):
+            cli.update("poc-a", "missing", self._source("x"))
+
+    # Automatically created project.
+
+    def test_auto_created_project_publish_update_rollback(self) -> None:
+        self._register_auto_project("poc-new")
+        cli.publish("poc-new", "hello", self._source("new-v1"))
+        cli.update("poc-new", "hello", self._source("new-v2"))
+        cli.rollback("poc-new", "hello")
+        self.assertEqual(self._active_version("poc-new", "hello"), 1)
+        self.assertEqual(self._active_version("poc-a", "hello"), None)
+
+    def _register_auto_project(self, project_id: str) -> None:
+        import json
+        import time
+
+        with registry.connect() as database:
+            next_port = 54400 + database.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
+            database.execute(
+                "INSERT INTO projects (id, name, host, studio_port, service_names, secret_ref, state, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    project_id,
+                    project_id,
+                    f"{project_id}.localtest.me",
+                    next_port,
+                    json.dumps({"functions": f"functions_{project_id.replace('-', '_')}"}),
+                    "test",
+                    "ready",
+                    int(time.time()),
+                    int(time.time()),
+                ),
+            )
+
+    # Name and source validation.
+
+    def test_reserved_and_invalid_names_are_rejected(self) -> None:
+        for name in ("main", "active", "Bad_Name", ""):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                cli.publish("poc-a", name, self._source("x"))
+
+    def test_source_without_entrypoint_is_rejected(self) -> None:
+        empty = self.sources / "empty"
+        empty.mkdir()
+        with self.assertRaises(ValueError):
+            cli.publish("poc-a", "hello", empty)
+
+    def test_unknown_project_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            cli.publish("poc-nope", "hello", self._source("x"))
+
+    # Output never contains secrets.
+
+    def test_list_prints_only_metadata(self) -> None:
+        cli.publish("poc-a", "hello", self._source("a-v1"))
+        output = self._run(cli.list_functions, "poc-a")
+        self.assertIn("hello", output)
+        self.assertNotIn("JWT_SECRET", output)
+        self.assertNotIn("ANON_KEY", output)
+
+
+def _no_lock():
+    from contextlib import nullcontext
+
+    return nullcontext()
+
+
+
+if __name__ == "__main__":
+    unittest.main()

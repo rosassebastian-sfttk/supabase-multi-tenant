@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from common import compose_project_name
+from function_catalog import function_mounts
 from project_registry import PROJECT_DIR, RUNTIME_DIR, ensure_layout, get_project, list_projects, load_secret, tenant_config
 
 
@@ -259,7 +260,7 @@ def tenant_services(project: dict[str, Any], shared_env: dict[str, str]) -> tupl
         "command": ["start", "--user-worker-request-idle-timeout", "150000", "--main-service", "/home/deno/functions/main"],
         "volumes": [
             volume(REPOSITORY_ROOT / "docker" / "volumes" / "functions" / "main", "/home/deno/functions/main"),
-            volume(PROJECT_DIR / "functions" / "tenant-probe", "/home/deno/functions/tenant-probe"),
+            *[volume(source, target) for source, target in function_mounts().get(names["functions"], [])],
             f"functions-cache-{id_key}:/root/.cache/deno",
         ],
         "depends_on": {names["rest"]: {"condition": "service_healthy"}},
