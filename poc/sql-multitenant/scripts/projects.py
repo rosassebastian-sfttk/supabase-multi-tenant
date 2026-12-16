@@ -13,9 +13,10 @@ from typing import Sequence
 
 os.environ["POC_STACK"] = "full"
 
-from common import PROJECT_DIR, load_env, tenant_env
+from common import PROJECT_DIR, compose_project_name, load_env, tenant_env
 from project_compose import render, validate_envoy
 from project_registry import (
+    base_tenant_configs,
     operator_lock,
     create_project,
     get_project,
@@ -26,9 +27,15 @@ from project_registry import (
 )
 
 
-STATIC_TENANTS = (
-    {"id": "poc-a", "name": "Project A", "host": "poc-a.localhost", "studio_port_key": "STUDIO_A_PORT", "service": "postgres-a"},
-    {"id": "poc-b", "name": "Project B", "host": "poc-b.localhost", "studio_port_key": "STUDIO_B_PORT", "service": "postgres-b"},
+STATIC_TENANTS = tuple(
+    {
+        "id": tenant["id"],
+        "name": tenant["name"],
+        "host": f"{tenant['id']}.localhost",
+        "studio_port_key": f"STUDIO_{tenant['suffix']}_PORT",
+        "service": tenant["db_host"],
+    }
+    for tenant in base_tenant_configs()
 )
 STEPS = (
     "dedicated-services",
@@ -101,7 +108,7 @@ def compose(*arguments: str, timeout: int = 900) -> None:
             "docker",
             "compose",
             "--project-name",
-            "supabase-multitenant-dev",
+            compose_project_name(),
             "--env-file",
             ".env.dev",
             "--file",

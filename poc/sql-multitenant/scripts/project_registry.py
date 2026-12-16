@@ -155,6 +155,28 @@ def load_secret(project: dict[str, Any]) -> dict[str, str]:
     return values
 
 
+def base_tenant_configs() -> tuple[dict[str, Any], ...]:
+    """The two built-in projects share the catalog interface with provisioned projects."""
+    return tuple(
+        {
+            "id": f"poc-{suffix.lower()}",
+            "external_id": f"poc-{suffix.lower()}",
+            "name": f"Project {suffix}",
+            "db_host": f"postgres-{suffix.lower()}",
+            "host": f"postgres-{suffix.lower()}",
+            "db_port": 5432,
+            "db_database": "postgres",
+            "db_database_env": f"TENANT_{suffix}_DB_NAME",
+            "db_user": f"project_{suffix.lower()}_user",
+            "password_key": f"TENANT_{suffix}_APP_PASSWORD",
+            "tenant_prefix": f"TENANT_{suffix}",
+            "suffix": suffix,
+            "db": "postgres",
+        }
+        for suffix in ("A", "B")
+    )
+
+
 def tenant_config(project: dict[str, Any]) -> dict[str, Any]:
     prefix = project["tenant_prefix"]
     role_suffix = project["id"].replace("-", "_")
@@ -182,7 +204,7 @@ def tenant_config(project: dict[str, Any]) -> dict[str, Any]:
 def create_project(project_id: str, name: str) -> tuple[dict[str, Any], bool]:
     if not ID_PATTERN.fullmatch(project_id) or len(project_id) > 48:
         raise ValueError("Project IDs must be DNS labels using lowercase letters, numbers, and hyphens, up to 48 characters")
-    if project_id in {"poc-a", "poc-b"}:
+    if project_id in {tenant["id"] for tenant in base_tenant_configs()}:
         raise ValueError(f"Project ID {project_id} is reserved for the existing base project")
     if not name.strip() or len(name.strip()) > 80:
         raise ValueError("Project names must contain 1 to 80 characters")

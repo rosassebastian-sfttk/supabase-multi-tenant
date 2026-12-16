@@ -1,21 +1,31 @@
 #!/usr/bin/env node
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createClient } from '@supabase/supabase-js'
 
 const projectDir = resolve(import.meta.dirname, '..')
+const composeProjectName = process.env.POC_COMPOSE_PROJECT_NAME ?? 'supabase-multitenant-dev'
 const shared = parseEnv(await readFile(resolve(projectDir, '.env.dev'), 'utf8'))
 const projectId = argument('--id')
 const phase = argument('--phase') ?? 'all'
 const target = await loadProject(projectId)
-const projects = [await loadProject('poc-a'), await loadProject('poc-b'), target]
+const catalog = spawnSync('python3', [
+  '-c',
+  "import json; from project_registry import list_projects; print(json.dumps([(p['id'], p['state']) for p in list_projects()]))",
+], { cwd: resolve(projectDir, 'scripts'), encoding: 'utf8' })
+if (catalog.status !== 0) throw new Error('Could not read the project catalog')
+const projectIds = JSON.parse(catalog.stdout)
+  .filter(([id, state]) => state === 'ready' || id === projectId)
+  .map(([id]) => id)
+const projects = await Promise.all([...new Set(['poc-a', 'poc-b', ...projectIds, projectId])].map(loadProject))
 const clients = new Set()
 const channelOwners = []
 const createdUsers = []
 const buckets = []
 const records = []
+const foreignRecords = []
 let targetAccount
 let userStorageObject
 
@@ -41,6 +51,12 @@ function assert(condition, message) {
 
 function pass(message) {
   console.log(`PASS: ${message}`)
+}
+
+function signHs256(secret, claims) {
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url')
+  const body = `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode(claims)}`
+  return `${body}.${createHmac('sha256', secret).update(body).digest('base64url')}`
 }
 
 async function loadProject(id) {
@@ -198,6 +214,15 @@ async function verifyRestGraphqlAndVector() {
   pass(`${target.id} REST, GraphQL, and pgvector return its own project fixture`)
 }
 
+async function waitUntil(predicate, label) {
+  const deadline = Date.now() + 15000
+  while (Date.now() < deadline) {
+    if (predicate()) return
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 100))
+  }
+  throw new Error(`Timed out waiting for ${label}`)
+}
+
 function waitForEvent(received, marker, label) {
   return new Promise((resolvePromise, rejectPromise) => {
     const interval = setInterval(() => {
@@ -217,16 +242,28 @@ function waitForEvent(received, marker, label) {
 function subscribe(channel, label) {
   return withTimeout(new Promise((resolvePromise, rejectPromise) => {
     const timeout = setTimeout(() => rejectPromise(new Error(`Realtime subscription timed out for ${label}`)), 15000)
-    channel.subscribe((status) => {
+    channel.subscribe((status, error) => {
       if (status === 'SUBSCRIBED') {
         clearTimeout(timeout)
         resolvePromise()
       } else if (['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'].includes(status)) {
         clearTimeout(timeout)
-        rejectPromise(new Error(`Realtime subscription failed for ${label}: ${status}`))
+        const detail = error?.message ? ` (${error.message})` : ''
+        const failure = new Error(`Realtime subscription failed for ${label}: ${status}${detail}`, { cause: error })
+        failure.status = status
+        rejectPromise(failure)
       }
     })
   }), `${label} subscription`, 16000)
+}
+
+function isAuthorizationDenial(error) {
+  const cause = error?.cause
+  const detail = [error?.message, cause?.message, cause?.reason, cause?.code, cause?.status]
+    .filter((value) => value !== undefined && value !== null)
+    .join(' ')
+  return error?.status === 'CHANNEL_ERROR' &&
+    /\b(?:401|403)\b|unauthori[sz]ed|not\s+authorized|permission|forbidden|policy|invalid.{0,20}jwt|jwt.{0,20}(?:invalid|expired|verif)|expired.{0,20}(?:token|jwt)|(?:token|jwt).{0,20}expired|\bJwtSignatureError\b|failed to validate jwt signature/i.test(detail)
 }
 
 async function verifyRealtime() {
@@ -268,6 +305,132 @@ async function verifyRealtime() {
     }
   }
   pass(`${target.id} Realtime broadcast events arrive only in their own project on a shared topic`)
+}
+
+async function verifyRealtimeOwnership() {
+  const owner = await signIn(target)
+  const viewer = await signIn(target)
+  const promoted = await admins.get(target.id).auth.admin.updateUserById(owner.user.id, { role: 'editor' })
+  assert(!promoted.error, `Could not promote Realtime owner: ${promoted.error?.message}`)
+  const refreshed = await owner.client.auth.refreshSession()
+  assert(!refreshed.error && refreshed.data.session, 'Could not refresh Realtime editor session')
+  owner.token = refreshed.data.session.access_token
+  await owner.client.realtime.setAuth(owner.token)
+  await viewer.client.realtime.setAuth(viewer.token)
+
+  const ownerEvents = []
+  const viewerEvents = []
+  const broadcasts = []
+  const viewerBroadcasts = []
+  const crossProjectWatches = []
+  const watch = async (account, events, label) => {
+    const channel = account.client.channel(`cdc-${randomUUID()}`, {
+      config: { postgres_changes_options: { wait: true, timeout: 12000 } },
+    }).on('postgres_changes', { event: '*', schema: 'public', table: 'tenant_owned_records' },
+      (event) => events.push(event))
+    channelOwners.push({ client: account.client, channel })
+    await subscribe(channel, label)
+  }
+  await watch(owner, ownerEvents, 'editor CDC')
+  await watch(viewer, viewerEvents, 'viewer CDC')
+
+  const privateChannel = (account, id) => {
+    const channel = account.client.channel(`user:${id}`, { config: { private: true } })
+    channelOwners.push({ client: account.client, channel })
+    return channel
+  }
+  const ownerChannel = privateChannel(owner, owner.user.id)
+    .on('broadcast', { event: 'DELETE' }, ({ payload }) => broadcasts.push(payload))
+  await subscribe(ownerChannel, 'owner private channel')
+  const viewerChannel = privateChannel(viewer, viewer.user.id)
+    .on('broadcast', { event: 'DELETE' }, ({ payload }) => viewerBroadcasts.push(payload))
+  await subscribe(viewerChannel, 'viewer private channel')
+  const forbidden = privateChannel(viewer, owner.user.id)
+  const foreignChannelError = await subscribe(forbidden, 'foreign private channel')
+    .then(() => null, (error) => error)
+  assert(isAuthorizationDenial(foreignChannelError),
+    `A different user did not receive an authorization denial for the owner channel: ${foreignChannelError?.message ?? 'subscription succeeded'}`)
+
+  const expiredClaims = JSON.parse(Buffer.from(owner.token.split('.')[1], 'base64url').toString('utf8'))
+  const now = Math.floor(Date.now() / 1000)
+  const expiredToken = signHs256(target.jwtSecret, { ...expiredClaims, iat: now - 600, exp: now - 60 })
+  const expiredClient = clientFor(target)
+  await expiredClient.realtime.setAuth(expiredToken)
+  const expiredChannel = privateChannel({ client: expiredClient }, owner.user.id)
+  const expiredChannelError = await subscribe(expiredChannel, 'expired JWT private channel')
+    .then(() => null, (error) => error)
+  assert(isAuthorizationDenial(expiredChannelError),
+    `An expired JWT did not receive an authorization denial: ${expiredChannelError?.message ?? 'subscription succeeded'}`)
+
+  const otherProject = projects.find((project) => project.id !== target.id)
+  assert(otherProject, `${target.id} has no second project for the crossed-token check`)
+  const otherAccount = await signIn(otherProject)
+  const crossedClient = clientFor(target)
+  await crossedClient.realtime.setAuth(otherAccount.token)
+  const crossedChannel = privateChannel({ client: crossedClient }, owner.user.id)
+  const crossedChannelError = await subscribe(crossedChannel, 'cross-project JWT private channel')
+    .then(() => null, (error) => error)
+  assert(isAuthorizationDenial(crossedChannelError),
+    `A ${otherProject.id} JWT did not receive an authorization denial in ${target.id}: ${crossedChannelError?.message ?? 'subscription succeeded'}`)
+
+  for (const project of projects.filter((item) => item.id !== target.id)) {
+    const account = await signIn(project)
+    await account.client.realtime.setAuth(account.token)
+    const events = []
+    await watch(account, events, `${project.id} CDC`)
+    const control = await admins.get(project.id).from('tenant_owned_records')
+      .insert({ owner_id: account.user.id, project_id: project.id, payload: 'cross-project-control' })
+      .select('id').single()
+    assert(!control.error, `${project.id} CDC control insert failed`)
+    foreignRecords.push({ project, id: control.data.id })
+    await waitForEventId(events, control.data.id, 'INSERT', `${project.id} CDC control`)
+    crossProjectWatches.push(events)
+  }
+
+  const admin = admins.get(target.id)
+  const control = await admin.from('tenant_owned_records')
+    .insert({ owner_id: viewer.user.id, project_id: target.id, payload: 'viewer-control' }).select('id').single()
+  assert(!control.error, `Viewer control insert failed: ${control.error?.message}`)
+  records.push(control.data.id)
+  const hasEvent = (events, id, type) => events.some((event) =>
+    event.eventType === type && (event.new?.id ?? event.old?.id) === id)
+  await waitForEventId(viewerEvents, control.data.id, 'INSERT', 'viewer control insert')
+  const deniedWrite = await viewer.client.from('tenant_owned_records')
+    .insert({ owner_id: viewer.user.id, project_id: target.id, payload: 'forbidden' })
+  assert(deniedWrite.error, 'Viewer could write a record')
+  const inserted = await owner.client.from('tenant_owned_records')
+    .insert({ owner_id: owner.user.id, project_id: target.id, payload: 'editor-probe' }).select('id').single()
+  assert(!inserted.error, `Editor insert failed: ${inserted.error?.message}`)
+  const id = inserted.data.id
+  records.push(id)
+  await waitForEventId(ownerEvents, id, 'INSERT', 'editor insert')
+  const updated = await owner.client.from('tenant_owned_records').update({ payload: 'editor-updated' }).eq('id', id)
+  assert(!updated.error, `Editor update failed: ${updated.error?.message}`)
+  await waitForEventId(ownerEvents, id, 'UPDATE', 'editor update')
+  const viewerUpdate = await admin.from('tenant_owned_records').update({ payload: 'viewer-updated' }).eq('id', control.data.id)
+  assert(!viewerUpdate.error, 'Viewer control update failed')
+  await waitForEventId(viewerEvents, control.data.id, 'UPDATE', 'viewer control update')
+  const deleted = await owner.client.from('tenant_owned_records').delete().eq('id', id)
+  assert(!deleted.error, `Editor delete failed: ${deleted.error?.message}`)
+  await waitUntil(() => broadcasts.some((event) => event.id === id), 'owner DELETE broadcast')
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 1000))
+  assert(!hasEvent(viewerEvents, id, 'INSERT') && !hasEvent(viewerEvents, id, 'UPDATE'),
+    'Viewer received another user’s record')
+  assert(!hasEvent(ownerEvents, id, 'DELETE') && !hasEvent(viewerEvents, id, 'DELETE'),
+    'DELETE leaked through Postgres Changes')
+  assert(!hasEvent(ownerEvents, control.data.id, 'INSERT') && !hasEvent(ownerEvents, control.data.id, 'UPDATE'),
+    'Editor received another user’s record')
+  assert(!viewerBroadcasts.some((event) => event.id === id), 'Viewer received another user’s DELETE broadcast')
+  for (const events of crossProjectWatches) {
+    assert(!events.some((event) => (event.new?.id ?? event.old?.id) === id),
+      'Another project received a record change')
+  }
+  pass(`${target.id} delivers RLS-filtered changes and private owner DELETE broadcasts, and rejects foreign, expired, and cross-project channel credentials`)
+}
+
+async function waitForEventId(events, id, type, label) {
+  await waitUntil(() => events.some((event) =>
+    event.eventType === type && (event.new?.id ?? event.old?.id) === id), label)
 }
 
 async function verifyStorageAndFunction() {
@@ -345,7 +508,7 @@ async function verifyGatewayStudioAndMeta() {
   assert(studio.ok, `${target.id} Studio did not respond successfully`)
 
   const compose = [
-    'compose', '--project-name', 'supabase-multitenant-dev', '--env-file', '.env.dev',
+    'compose', '--project-name', composeProjectName, '--env-file', '.env.dev',
     '--file', 'compose.yaml', '--file', 'compose.full.yaml', '--file', '.projects/compose.generated.json',
     'exec', '-T', target.metaService, 'node', '-e',
     "fetch('http://localhost:8080/health').then(response => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))",
@@ -376,6 +539,10 @@ async function cleanup() {
       new Promise((_, reject) => setTimeout(() => reject(new Error('channel cleanup timeout')), 3000)),
     ]).catch((error) => failures.push(error.message))
     void result
+  }
+  for (const { project, id } of foreignRecords) {
+    const result = await admins.get(project.id).from('tenant_owned_records').delete().eq('id', id)
+    if (result.error) failures.push('Cross-project fixture cleanup failed')
   }
   for (const recordId of records) {
     const result = await admins.get(target.id).from('tenant_owned_records').delete().eq('id', recordId)
@@ -408,10 +575,12 @@ try {
     await verifyPersistence()
   } else if (phase === 'realtime') {
     await verifyRealtime()
+    await verifyRealtimeOwnership()
   } else if (phase === 'all') {
     targetAccount = await verifyAuthAndRls()
     await verifyRestGraphqlAndVector()
     await verifyRealtime()
+    await verifyRealtimeOwnership()
     await verifyStorageAndFunction()
     await verifyGatewayStudioAndMeta()
     await verifyPersistence()
@@ -427,3 +596,6 @@ try {
     process.exitCode = 1
   })
 }
+
+// Close lingering WebSocket and timer handles after awaited cleanup.
+process.exit(process.exitCode ?? 0)

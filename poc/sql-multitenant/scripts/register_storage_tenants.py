@@ -13,12 +13,6 @@ from urllib.request import Request, urlopen
 from common import tenant_configs, tenant_env
 
 
-TENANTS = (
-    {"id": "poc-a", "db": "project_a", "host": "postgres-a", "suffix": "A"},
-    {"id": "poc-b", "db": "project_b", "host": "postgres-b", "suffix": "B"},
-)
-
-
 def api_request(method: str, path: str, env: dict[str, str], body: dict[str, Any] | None = None) -> tuple[int, Any]:
     payload = None if body is None else json.dumps(body).encode("utf-8")
     request = Request(
@@ -73,7 +67,7 @@ def main() -> int:
     parser.add_argument("--tenant-id", help="register only this project")
     args = parser.parse_args()
     try:
-        tenants = tenant_configs(TENANTS)
+        tenants = tenant_configs()
         if args.tenant_id:
             tenants = [tenant for tenant in tenants if tenant["id"] == args.tenant_id]
             if not tenants:

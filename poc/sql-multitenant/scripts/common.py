@@ -6,7 +6,6 @@ import base64
 import hashlib
 import hmac
 import json
-import json
 import os
 import shlex
 import subprocess
@@ -25,7 +24,7 @@ def compose_prefix() -> list[str]:
     if os.environ.get("POC_STACK") == "full":
         return [
             "--project-name",
-            "supabase-multitenant-dev",
+            compose_project_name(),
             "--env-file",
             str(ENV_FILE),
             "--file",
@@ -36,6 +35,11 @@ def compose_prefix() -> list[str]:
             ".projects/compose.generated.json",
         ]
     return []
+
+
+def compose_project_name() -> str:
+    """Return the full-stack Compose name, with an isolated-test override."""
+    return os.environ.get("POC_COMPOSE_PROJECT_NAME", "supabase-multitenant-dev")
 
 
 def admin_api_base() -> str:
@@ -59,10 +63,21 @@ def load_env() -> dict[str, str]:
     return values
 
 
-def tenant_configs(base_configs: tuple[dict[str, Any], ...]) -> list[dict[str, Any]]:
-    configs = [dict(config) for config in base_configs]
+def tenant_configs(base_configs: tuple[dict[str, Any], ...] | None = None) -> list[dict[str, Any]]:
+    from project_registry import base_tenant_configs
+
+    configs = [dict(config) for config in (base_configs if base_configs is not None else base_tenant_configs())]
+    if base_configs is None and ENV_FILE.name != ".env.dev":
+        for config in configs:
+            config["db_database"] = f"project_{config['suffix'].lower()}"
+            config["db"] = config["db_database"]
+        return configs
     if ENV_FILE.name != ".env.dev":
         return configs
+    shared = load_env()
+    for config in configs:
+        config["db_database"] = shared.get(config["db_database_env"], config["db_database"])
+        config["db"] = config["db_database"]
 
     from project_registry import list_projects, tenant_config
 
@@ -70,6 +85,7 @@ def tenant_configs(base_configs: tuple[dict[str, Any], ...]) -> list[dict[str, A
         config = tenant_config(project)
         config["db_database_env"] = f"{config['tenant_prefix']}_DB_NAME"
         config["host"] = config["db_host"]
+        config["db"] = config["db_database"]
         configs.append(config)
     return configs
 
@@ -92,17 +108,18 @@ def _b64url(value: bytes) -> str:
     return base64.urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
 
 
-def admin_token(secret: str) -> str:
+def hs256_token(secret: str, claims: dict[str, Any]) -> str:
+    """Sign `claims` as a compact HS256 JWT. Shared by all local admin APIs."""
     header = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
-    claims = _b64url(
-        json.dumps(
-            {"role": "supavisor_admin", "exp": int(time.time()) + 300},
-            separators=(",", ":"),
-        ).encode()
-    )
-    signing_input = f"{header}.{claims}"
+    payload = _b64url(json.dumps(claims, separators=(",", ":")).encode("utf-8"))
+    signing_input = f"{header}.{payload}"
     signature = hmac.new(secret.encode(), signing_input.encode(), hashlib.sha256).digest()
     return f"{signing_input}.{_b64url(signature)}"
+
+
+def admin_token(secret: str) -> str:
+    """Short-lived token for the Supavisor admin API."""
+    return hs256_token(secret, {"role": "supavisor_admin", "exp": int(time.time()) + 300})
 
 
 def admin_request(

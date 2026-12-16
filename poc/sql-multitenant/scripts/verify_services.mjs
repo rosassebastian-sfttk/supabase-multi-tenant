@@ -6,6 +6,7 @@ import { resolve } from 'node:path'
 import { createClient } from '@supabase/supabase-js'
 
 const projectDir = resolve(import.meta.dirname, '..')
+const composeProjectName = process.env.POC_COMPOSE_PROJECT_NAME ?? 'supabase-multitenant-dev'
 const rolesSql = await readFile(resolve(projectDir, 'init/roles-viewer-editor.sql'), 'utf8')
 const env = parseEnv(await readFile(resolve(projectDir, '.env.dev'), 'utf8'))
 const phase = process.argv.includes('--phase')
@@ -146,7 +147,7 @@ function adminSql(tenant, sql, user = 'postgres') {
     [
       'compose',
       '--project-name',
-      'supabase-multitenant-dev',
+      composeProjectName,
       '--env-file',
       '.env.dev',
       '--file',
@@ -186,7 +187,7 @@ function internalAuth(tenant, path, headers = []) {
   const args = [
     'compose',
     '--project-name',
-    'supabase-multitenant-dev',
+    composeProjectName,
     '--env-file',
     '.env.dev',
     '--file',
@@ -1068,7 +1069,7 @@ function composeExec(service, args, input) {
     [
       'compose',
       '--project-name',
-      'supabase-multitenant-dev',
+      composeProjectName,
       '--env-file',
       '.env.dev',
       '--file',
@@ -1214,88 +1215,6 @@ async function verifyRealtime() {
     'Project B received project A database change'
   )
   pass('Realtime WebSocket Broadcast, Presence, and Postgres Changes stay within their project')
-}
-
-async function verifyRealtimeOwnership() {
-  const watch = async (label, user) => {
-    const { client, session } = await signIn(A, user)
-    await client.realtime.setAuth(session.access_token)
-    const events = []
-    const channel = client
-      .channel(`ownership-${randomBytes(6).toString('hex')}`, {
-        config: { postgres_changes_options: { wait: true, timeout: 12000 } },
-      })
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'tenant_owned_records' },
-        (payload) => events.push(payload)
-      )
-    channels.push(channel)
-    await subscribe(channel, label)
-    return { client, events }
-  }
-  const owner = await createUser(A, { role: 'editor' })
-  const other = await createUser(A, { role: 'viewer' })
-  const ownerWatch = await watch('Realtime owner', owner)
-  const otherWatch = await watch('Realtime second User', other)
-
-  const writer = (await signIn(A, owner)).client
-  const marker = `realtime-ownership-${randomUUID()}`
-  let rowId
-  const mine = (events) => events.filter((event) => (event.new?.id ?? event.old?.id) === rowId)
-  const ownerGets = (type) =>
-    waitUntil(
-      () => mine(ownerWatch.events).some((event) => event.eventType === type),
-      `owner ${type} event`
-    ).catch((error) => {
-      throw new Error(`${error.message}; owner got ${JSON.stringify(ownerWatch.events)}`)
-    })
-  const { data: row, error: insertError } = await writer
-    .from('tenant_owned_records')
-    .insert({ owner_id: owner.id, project_id: A.id, payload: marker })
-    .select('id')
-    .single()
-  assert(!insertError, `Realtime ownership insert failed: ${insertError?.message}`)
-  rowId = row.id
-  await ownerGets('INSERT')
-  const { error: updateError } = await writer
-    .from('tenant_owned_records')
-    .update({ payload: `${marker}-updated` })
-    .eq('id', rowId)
-  assert(!updateError, `Realtime ownership update failed: ${updateError?.message}`)
-  await ownerGets('UPDATE')
-  const { error: deleteError } = await writer.from('tenant_owned_records').delete().eq('id', rowId)
-  assert(!deleteError, `Realtime ownership delete failed: ${deleteError?.message}`)
-  await ownerGets('DELETE')
-  // Events reach a subscriber in order, so once its DELETE has arrived any
-  // INSERT or UPDATE that was going to be delivered already has been.
-  await waitUntil(
-    () => mine(otherWatch.events).some((event) => event.eventType === 'DELETE'),
-    'second User DELETE event'
-  ).catch((error) => {
-    throw new Error(`${error.message}; second User got ${JSON.stringify(otherWatch.events)}`)
-  })
-
-  const seen = mine(otherWatch.events)
-  const forbidden = seen.filter((event) => event.eventType !== 'DELETE')
-  assert(
-    !forbidden.length,
-    `Second User received another User's record events: ${JSON.stringify(forbidden)}`
-  )
-  const deletes = seen.filter((event) => event.eventType === 'DELETE')
-  assert(
-    deletes.length === 1,
-    `Second User got ${deletes.length} DELETE events, expected 1: ${JSON.stringify(seen)}`
-  )
-  for (const event of deletes) {
-    assert(
-      JSON.stringify(Object.keys(event.old)) === '["id"]',
-      `Second User's DELETE payload carries more than the record ID: ${JSON.stringify(event)}`
-    )
-  }
-  pass(
-    "Realtime: second User of a Project gets no INSERT or UPDATE of another User's record, and only the record ID on DELETE"
-  )
 }
 
 async function ensureBucket(admin, bucket, isPublic) {
@@ -1552,7 +1471,6 @@ try {
     await verifyViewerStorage()
     await verifyOwnership()
     await verifyRealtime()
-    await verifyRealtimeOwnership()
     await verifyStorageAndFunctions()
     await verifyPersistence()
   }
