@@ -235,7 +235,10 @@ async function verifyProjectSignupAndAdminPaths() {
     assert(body.user.role === 'viewer', `${tenant.id} signup gave role ${body.user.role}`)
 
     const byId = await fetch(`${tenant.base}/auth/v1/admin/users/${body.user.id}`, {
-      headers: { authorization: `Bearer ${tenant.serviceKey}` },
+      headers: {
+        apikey: tenant.serviceKey,
+        authorization: `Bearer ${tenant.serviceKey}`,
+      },
     })
     assert(byId.status === 200, `${tenant.id} gateway admin lookup answered ${byId.status}`)
   }
@@ -407,6 +410,7 @@ async function verifyProjectIsolation() {
     )
     await ensureBucket(adminFor(tenant), bucket, false)
     temporaryBuckets.push({ tenant, name: bucket })
+    await addBucketMember(tenant, bucket, claimsOf(sessions.get(tenant).access_token).sub, 'editor')
     // Each User uploads their own object, under the same name in both Projects.
     const own = clientWithToken(tenant, sessions.get(tenant).access_token)
     await upload(own, tenant, bucket, path, tenant.marker)
@@ -804,6 +808,9 @@ async function verifyOwnership() {
     const owner = await userFor(tenant)
     const intruder = await userFor(tenant)
     const viewer = await userFor(tenant, 'viewer')
+    await addBucketMember(tenant, bucket, owner.user.id, 'editor')
+    await addBucketMember(tenant, bucket, intruder.user.id, 'editor')
+    await addBucketMember(tenant, bucket, viewer.user.id, 'viewer')
     const records = ({ client }) => client.from('tenant_owned_records')
     const row = (user, payload) => ({ owner_id: user.user.id, project_id: tenant.id, payload })
 
@@ -895,9 +902,13 @@ async function verifyOwnership() {
     const replaced = await objects(owner).update(path, 'changed')
     assert(!replaced.error, `${tenant.id} editor replace failed: ${replaced.error?.message}`)
 
-    // objects: another editor sees and changes nothing
+    // Bucket members can read shared objects, while editors can only mutate their own.
+    const sharedRead = await objects(intruder).download(path)
+    assert(
+      !sharedRead.error && (await sharedRead.data.text()) === 'changed',
+      `${tenant.id} bucket member could not read another member's object: ${sharedRead.error?.message}`
+    )
     for (const [action, { error }] of [
-      ['read', await objects(intruder).download(path)],
       ['replace', await objects(intruder).update(path, 'stolen')],
       ['upsert', await objects(intruder).upload(path, 'stolen', { upsert: true })],
     ]) {
@@ -941,10 +952,6 @@ async function verifyOwnership() {
     // objects: a viewer reads what an administrator assigned to them
     await upload(adminFor(tenant), tenant, bucket, 'assigned.txt', 'assigned')
     temporaryObjects.push({ tenant, bucket, path: 'assigned.txt' })
-    assert(
-      (await objects(viewer).download('assigned.txt')).error,
-      `${tenant.id} viewer read an unassigned object`
-    )
     assignObject(tenant, bucket, 'assigned.txt', viewer.user.id)
     assert(
       (await readObject(viewer.client, tenant, bucket, 'assigned.txt')).toString() === 'assigned',
@@ -983,6 +990,8 @@ async function verifyViewerStorage() {
 
     const viewerUser = await userFor(tenant, 'viewer')
     const editorUser = await userFor(tenant)
+    await addBucketMember(tenant, bucket, viewerUser.user.id, 'viewer')
+    await addBucketMember(tenant, bucket, editorUser.user.id, 'editor')
     assignObject(tenant, bucket, path, viewerUser.user.id)
     const viewer = viewerUser.client.storage.from(bucket)
     const editor = editorUser.client.storage.from(bucket)
@@ -1225,6 +1234,15 @@ async function ensureBucket(admin, bucket, isPublic) {
   assert(!createError, `Could not create Storage bucket ${bucket}: ${createError?.message}`)
 }
 
+async function addBucketMember(tenant, bucket, userId, role) {
+  const { error } = await adminFor(tenant).from('storage_bucket_members').insert({
+    bucket_id: bucket,
+    user_id: userId,
+    role,
+  })
+  assert(!error, `${tenant.id} could not add ${role} Storage membership: ${error?.message}`)
+}
+
 async function upload(admin, tenant, bucket, path, content, options = {}) {
   const { data, error } = await admin.storage.from(bucket).upload(path, content, {
     contentType: options.contentType ?? 'text/plain',
@@ -1363,7 +1381,7 @@ async function verifyStorageAndFunctions() {
     const fromStudio = composeExec(`studio-${tenant.label.toLowerCase()}`, [
       'node',
       '-e',
-      "fetch(process.env.SUPABASE_URL + '/storage/v1/bucket', { headers: { authorization: 'Bearer ' + process.env.SUPABASE_SERVICE_KEY } }).then((r) => console.log(r.status))",
+      "fetch(process.env.SUPABASE_URL + '/storage/v1/bucket', { headers: { apikey: process.env.SUPABASE_SERVICE_KEY, authorization: 'Bearer ' + process.env.SUPABASE_SERVICE_KEY } }).then((r) => console.log(r.status))",
     ])
     assert(
       fromStudio.trim() === '200',

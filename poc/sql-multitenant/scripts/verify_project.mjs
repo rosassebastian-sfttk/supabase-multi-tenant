@@ -451,6 +451,12 @@ async function verifyStorageAndFunction() {
 
   const userBucket = 'project-user-storage'
   await ensureBucket(admins.get(target.id), userBucket, false)
+  const membership = await admins.get(target.id).from('storage_bucket_members').insert({
+    bucket_id: userBucket,
+    user_id: targetAccount.user.id,
+    role: 'editor',
+  })
+  assert(!membership.error, `${target.id} could not assign the test editor its bucket membership`)
   const userPath = `${targetAccount.user.id}/user-owned.txt`
   const userContent = Buffer.from(`authenticated upload for ${target.id}`)
   const userUpload = await targetAccount.client.storage.from(userBucket).upload(userPath, userContent, {
@@ -522,8 +528,13 @@ async function verifyPersistence() {
   const rest = await clientFor(target).from('tenant_probe').select('project_id,marker')
   assert(!rest.error && rest.data?.length === 1 && rest.data[0].marker === target.marker,
     `${target.id} database fixtures did not persist after service restart`)
-  const health = await fetch(`${target.base}/auth/v1/health`, { signal: AbortSignal.timeout(10000) })
-  assert(health.ok, `${target.id} Auth did not recover after service restart`)
+  const authService = target.id === 'poc-a' ? 'auth-a' : target.id === 'poc-b' ? 'auth-b' : `auth-${target.id}`
+  const authHealth = spawnSync('docker', [
+    'compose', '--project-name', composeProjectName, '--env-file', '.env.dev',
+    '--file', 'compose.yaml', '--file', 'compose.full.yaml', '--file', '.projects/compose.generated.json',
+    'exec', '-T', authService, 'wget', '--no-verbose', '--tries=1', '--spider', 'http://127.0.0.1:9999/health',
+  ], { cwd: projectDir, encoding: 'utf8', timeout: 15000 })
+  assert(authHealth.status === 0, `${target.id} internal Auth health endpoint failed after service restart`)
   const storage = await admins.get(target.id).storage.from('tenant-persistence').download('restart-marker.txt')
   const expected = Buffer.from(`PERSIST_${target.id.replaceAll('-', '_').toUpperCase()}`)
   assert(!storage.error && Buffer.from(await storage.data.arrayBuffer()).equals(expected),

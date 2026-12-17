@@ -9,6 +9,7 @@ services:
       POSTGRES_PORT: '5432'
       PGPASSWORD: ${TENANT_A_ADMIN_PASSWORD:?Generate .env.dev first}
       TENANT_A_ADMIN_PASSWORD: ${TENANT_A_ADMIN_PASSWORD:?Generate .env.dev first}
+      TENANT_A_APP_PASSWORD: ${TENANT_A_APP_PASSWORD:?Generate .env.dev first}
       TENANT_ADMIN_PASSWORD: ${TENANT_A_ADMIN_PASSWORD:?Generate .env.dev first}
       PGDATABASE: ${TENANT_A_DB_NAME:-postgres}
       JWT_EXP: '3600'
@@ -45,6 +46,7 @@ services:
       POSTGRES_PORT: '5432'
       PGPASSWORD: ${TENANT_B_ADMIN_PASSWORD:?Generate .env.dev first}
       TENANT_B_ADMIN_PASSWORD: ${TENANT_B_ADMIN_PASSWORD:?Generate .env.dev first}
+      TENANT_B_APP_PASSWORD: ${TENANT_B_APP_PASSWORD:?Generate .env.dev first}
       TENANT_ADMIN_PASSWORD: ${TENANT_B_ADMIN_PASSWORD:?Generate .env.dev first}
       PGDATABASE: ${TENANT_B_DB_NAME:-postgres}
       JWT_EXP: '3600'

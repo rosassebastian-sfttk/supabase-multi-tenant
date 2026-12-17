@@ -42,6 +42,7 @@ STEPS = (
     "project-features",
     "supavisor-registration",
     "storage-registration",
+    "storage-permissions",
     "realtime-registration",
     "gateway-publication",
     "functional-verification",
@@ -185,6 +186,7 @@ def provision(project_id: str, name: str) -> int:
 
         register_service(project_id, "register_tenants.py", "supavisor-registration", "Supavisor registration")
         register_service(project_id, "register_storage_tenants.py", "storage-registration", "Storage tenant registration")
+        register_service(project_id, "apply_storage_permissions.py", "storage-permissions", "Storage membership policy setup")
         register_service(project_id, "register_realtime_tenants.py", "realtime-registration", "Realtime tenant registration")
 
         publish_gateway(project_id)
@@ -192,6 +194,11 @@ def provision(project_id: str, name: str) -> int:
         if not project:
             raise ProvisioningError(f"Project {project_id} disappeared from the catalog")
         verify_project(project)
+        run_checked(
+            "project Storage membership checks",
+            ("node", "scripts/verify_storage_access.mjs", "--project-ids", project_id),
+            timeout=240,
+        )
         add_step(project_id, "functional-verification")
         update_project(project_id, state="ready", last_error=None)
         render()

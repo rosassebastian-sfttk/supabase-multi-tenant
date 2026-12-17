@@ -185,7 +185,9 @@ def psql_shell(
         raise ValueError("Provide exactly one password source")
 
     if password_env is not None:
-        password_assignment = f'PGPASSWORD="${password_env}"'
+        if not password_env.isidentifier():
+            raise ValueError("Password environment variable names must be valid identifiers")
+        password_assignment = f'PGPASSWORD="${{{password_env}}}"'
     else:
         password_assignment = f"PGPASSWORD={shlex.quote(password_literal or '')}"
 

@@ -91,6 +91,7 @@ case "${1:-help}" in
   config)
     require_env
     compose config --quiet
+    POC_STACK=full python3 scripts/project_compose.py validate
     echo "PASS: full stack Compose configuration is valid"
     ;;
   up)
@@ -105,7 +106,9 @@ case "${1:-help}" in
     POC_STACK=full python3 scripts/register_tenants.py --repeat
     POC_STACK=full python3 scripts/register_storage_tenants.py --repeat
     POC_STACK=full python3 scripts/prepare_test_fixtures.py
+    POC_STACK=full python3 scripts/apply_storage_permissions.py
     POC_STACK=full python3 scripts/register_realtime_tenants.py --repeat
+    POC_STACK=full python3 scripts/project_compose.py validate
     compose up -d --wait --no-deps --force-recreate api-gw
     api_port=$(sed -n 's/^API_GW_PORT=//p' "$ENV_FILE")
     studio_a_port=$(sed -n 's/^STUDIO_A_PORT=//p' "$ENV_FILE")
@@ -123,11 +126,15 @@ case "${1:-help}" in
     POC_STACK=full python3 scripts/register_tenants.py --repeat
     POC_STACK=full python3 scripts/register_storage_tenants.py --repeat
     POC_STACK=full python3 scripts/prepare_test_fixtures.py
+    POC_STACK=full python3 scripts/apply_storage_permissions.py
     POC_STACK=full python3 scripts/register_realtime_tenants.py --repeat
+    POC_STACK=full python3 scripts/project_compose.py render
+    POC_STACK=full python3 scripts/project_compose.py validate
     POC_STACK=full python3 scripts/verify_realtime.py --database-only
     POC_STACK=full python3 scripts/prepare_projects.py
     POC_STACK=full python3 scripts/verify.py
     node scripts/verify_services.mjs --phase all
+    POC_STACK=full node scripts/verify_storage_access.mjs --project-ids poc-a,poc-b
     for project_id in poc-a poc-b; do
       node scripts/verify_project.mjs --id "$project_id" --phase realtime
     done
@@ -136,7 +143,9 @@ case "${1:-help}" in
       POC_STACK=full python3 scripts/verify_project_sql.py --id "$project_id"
       studio_port=$(POC_STACK=full python3 scripts/project_compose.py studio-port "$project_id")
       PROJECT_STUDIO_PORT="$studio_port" node scripts/verify_project.mjs --id "$project_id" --phase all
+      POC_STACK=full node scripts/verify_storage_access.mjs --project-ids "$project_id"
     done
+    POC_STACK=full node scripts/verify_storage_persistence.mjs prepare
     dynamic_postgres=$(project_postgres_services)
     compose restart --timeout 30 postgres-a postgres-b $dynamic_postgres
     compose up -d --wait postgres-a postgres-b $dynamic_postgres
@@ -150,6 +159,10 @@ case "${1:-help}" in
       PROJECT_STUDIO_PORT="$studio_port" node scripts/verify_project.mjs --id "$project_id" --phase persistence
       PROJECT_STUDIO_PORT="$studio_port" node scripts/verify_project.mjs --id "$project_id" --phase realtime
     done
+    compose up -d --wait --force-recreate postgres-a postgres-b $dynamic_postgres rustfs
+    POC_STACK=full python3 scripts/register_storage_tenants.py --repeat
+    POC_STACK=full python3 scripts/apply_storage_permissions.py
+    POC_STACK=full node scripts/verify_storage_persistence.mjs verify
     echo "PASS: SQL, Auth, REST/RLS, GraphQL, pgvector, Storage/RustFS, Realtime, Edge Functions, and persistence checks passed"
     ;;
   ps)
