@@ -23,6 +23,7 @@ sys.path.insert(0, str(SCRIPTS))
 os.environ.setdefault("POC_STACK", "full")
 
 import function_catalog as catalog  # noqa: E402
+import function_config as config  # noqa: E402
 import functions as cli  # noqa: E402
 import project_registry as registry  # noqa: E402
 
@@ -54,6 +55,7 @@ class FunctionsCliTest(unittest.TestCase):
             mock.patch.object(registry, "RUNTIME_DIR", root / ".projects" / "runtime"),
             mock.patch.object(registry, "CATALOG", root / ".projects" / "catalog.sqlite3"),
             mock.patch.object(catalog, "FUNCTIONS_DIR", root / ".projects" / "functions"),
+            mock.patch.object(config, "CONFIG_DIR", root / ".projects" / "function-config"),
         ]
         for patch in self._patches:
             patch.start()
@@ -257,6 +259,62 @@ class FunctionsCliTest(unittest.TestCase):
         self.assertIn("hello", output)
         self.assertNotIn("JWT_SECRET", output)
         self.assertNotIn("ANON_KEY", output)
+
+
+    # Per-project configuration is isolated, validated, and never printed with its values.
+
+    def test_config_is_rendered_only_for_its_own_project(self) -> None:
+        with mock.patch.object(cli, "base_project_ids", return_value=["poc-a", "poc-b"]):
+            self._run(cli.config_set, "poc-a", "GREETING", "hola-a")
+        # render() is faked in this harness, so write the project's env file the same way render() does.
+        config.write_env("poc-a")
+        env_a = config.env_path("poc-a").read_text(encoding="utf-8")
+        self.assertIn("GREETING=hola-a", env_a)
+        self.assertFalse(config.env_path("poc-b").exists())
+        self.assertEqual(config.keys("poc-b"), [])
+        self.assertEqual(self.stack.recreated, [cli.functions_service("poc-a")])
+
+    def test_config_values_are_hidden_from_output(self) -> None:
+        with mock.patch.object(cli, "base_project_ids", return_value=["poc-a"]):
+            output = self._run(cli.config_set, "poc-a", "GREETING", "SENTINEL-VALUE-123")
+        self.assertNotIn("SENTINEL-VALUE-123", output)
+        listed = self._run(cli.config_list, "poc-a")
+        self.assertIn("GREETING", listed)
+        self.assertNotIn("SENTINEL-VALUE-123", listed)
+
+    def test_reserved_and_unsafe_config_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            config.set_value("poc-a", "JWT_SECRET", "x" * 20)
+        with self.assertRaises(ValueError):
+            config.set_value("poc-a", "lower", "x")
+        with self.assertRaises(ValueError):
+            config.set_value("poc-a", "GREETING", 'bad"quote')
+
+    def test_unset_removes_the_key(self) -> None:
+        config.set_value("poc-a", "GREETING", "hola")
+        with mock.patch.object(cli, "operator_lock", _no_lock):
+            self._run(cli.config_unset, "poc-a", "GREETING")
+        self.assertEqual(config.keys("poc-a"), [])
+
+    def test_compose_error_with_secret_is_redacted_before_printing(self) -> None:
+        import contextlib
+
+        secret = "LEAKED-DB-PASSWORD-99"
+        failing = SimpleNamespace(returncode=1, stdout="", stderr=f"postgres://postgres:{secret}@db")
+        stderr = StringIO()
+        with mock.patch.object(cli, "secret_values", return_value=[secret]), mock.patch.object(
+            cli, "compose", return_value=failing
+        ), mock.patch.object(cli, "base_project_ids", return_value=["poc-a"]), mock.patch.object(
+            sys, "argv", ["functions.py", "config", "set", "--project", "poc-a", "--key", "GREETING"]
+        ), mock.patch.object(sys, "stdin", StringIO("hola\n")), contextlib.redirect_stderr(stderr):
+            code = cli.main()
+        self.assertEqual(code, 1)
+        self.assertNotIn(secret, stderr.getvalue())
+        self.assertIn("[redacted]", stderr.getvalue())
+
+    def test_redact_removes_known_secret_values(self) -> None:
+        with mock.patch.object(cli, "secret_values", return_value=["TOPSECRET-VALUE"]):
+            self.assertEqual(cli.redact("boom TOPSECRET-VALUE end"), "boom [redacted] end")
 
 
 def _no_lock():

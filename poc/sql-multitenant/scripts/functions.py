@@ -36,6 +36,7 @@ from function_catalog import (  # noqa: E402
     validate_name,
     version_dir,
 )
+import function_config  # noqa: E402
 import project_registry as registry  # noqa: E402
 from project_compose import render  # noqa: E402
 from project_registry import load_secret, operator_lock  # noqa: E402
@@ -273,6 +274,68 @@ def rollback(project_id: str, name: str) -> int:
     return target_version
 
 
+SECRET_MARKERS = ("SECRET", "PASSWORD", "KEY", "TOKEN", "CRYPTO")
+
+
+def secret_values() -> list[str]:
+    """Every secret value known to the CLI: the shared env and each project's private credentials."""
+    values: set[str] = set()
+    for key, value in load_env().items():
+        if any(marker in key for marker in SECRET_MARKERS) and len(value) >= 8:
+            values.add(value)
+    for project in registry.list_projects():
+        for key, value in load_secret(project).items():
+            if len(value) >= 8:
+                values.add(value)
+    return sorted(values, key=len, reverse=True)
+
+
+def redact(text: str) -> str:
+    """Remove secret values from any text before it is printed, including Docker and network errors."""
+    for value in secret_values():
+        text = text.replace(value, "[redacted]")
+    return text
+
+
+def apply_config(project_id: str) -> None:
+    """Re-render Compose and recreate only this project's functions container."""
+    service = functions_service(project_id)
+    render()
+    require_compose_success(compose("up", "-d", "--force-recreate", "--wait", service, timeout=240), f"Recreating {service}")
+    active = [item for item in catalog.all_versions(project_id) if item["state"] == "active"]
+    if active:
+        probe_function(project_id, active[0]["name"])
+
+
+def config_set(project_id: str, key: str, value: str) -> None:
+    """Set a non-secret function setting for one project. The value is never printed."""
+    ensure_schema()
+    if project_id not in {item["id"] for item in registry.list_projects()} | set(base_project_ids()):
+        raise ValueError(f"Unknown project {project_id}")
+    with operator_lock():
+        function_config.set_value(project_id, key, value)
+        apply_config(project_id)
+    print(f"Set {key} for {project_id} (value hidden)")
+
+
+def config_unset(project_id: str, key: str) -> None:
+    ensure_schema()
+    with operator_lock():
+        function_config.unset_value(project_id, key)
+        apply_config(project_id)
+    print(f"Unset {key} for {project_id}")
+
+
+def config_list(project_id: str) -> None:
+    """Print only the names of configured keys, never their values."""
+    for key in function_config.keys(project_id):
+        print(key)
+
+
+def base_project_ids() -> list[str]:
+    return [config["id"] for config in registry.base_tenant_configs()]
+
+
 def list_functions(project_id: str) -> None:
     ensure_schema()
     rows = catalog.all_versions(project_id)
@@ -301,6 +364,16 @@ def main() -> int:
     verify_parser.add_argument("--project", required=True)
     verify_parser.add_argument("--name", required=True)
     verify_parser.add_argument("--other-project", required=True)
+    config_parser = commands.add_parser("config", help="Per-project, non-secret function settings")
+    config_commands = config_parser.add_subparsers(dest="config_command", required=True)
+    config_set_parser = config_commands.add_parser("set", help="Value is read from stdin and never printed")
+    config_set_parser.add_argument("--project", required=True)
+    config_set_parser.add_argument("--key", required=True)
+    config_unset_parser = config_commands.add_parser("unset")
+    config_unset_parser.add_argument("--project", required=True)
+    config_unset_parser.add_argument("--key", required=True)
+    config_list_parser = config_commands.add_parser("list")
+    config_list_parser.add_argument("--project", required=True)
     args = parser.parse_args()
     try:
         if args.command == "publish":
@@ -312,10 +385,20 @@ def main() -> int:
         elif args.command == "verify-tokens":
             if not verify_tokens(args.project, args.name, args.other_project):
                 return 1
+        elif args.command == "config":
+            if args.config_command == "set":
+                value = sys.stdin.readline().rstrip("\n")
+                if not value:
+                    raise ValueError("Empty value on stdin")
+                config_set(args.project, args.key, value)
+            elif args.config_command == "unset":
+                config_unset(args.project, args.key)
+            else:
+                config_list(args.project)
         else:
             list_functions(args.project)
     except (ValueError, ProvisioningError, RuntimeError) as error:
-        print(f"error: {error}", file=sys.stderr)
+        print(f"error: {redact(str(error))}", file=sys.stderr)
         return 1
     return 0
 
