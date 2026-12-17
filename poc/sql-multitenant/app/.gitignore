@@ -1,0 +1,5 @@
+node_modules
+dist
+public/projects.json
+*.local
+.DS_Store
