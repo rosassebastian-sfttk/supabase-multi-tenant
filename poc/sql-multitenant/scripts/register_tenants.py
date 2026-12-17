@@ -10,32 +10,6 @@ from typing import Any
 from common import admin_request, get_tenant, tenant_configs, tenant_env, wait_for_api
 
 
-TENANTS = (
-    {
-        "external_id": "poc-a",
-        "id": "poc-a",
-        "name": "Project A",
-        "db_host": "postgres-a",
-        "db_port": 5432,
-        "db_database": "project_a",
-        "db_database_env": "TENANT_A_DB_NAME",
-        "db_user": "project_a_user",
-        "password_key": "TENANT_A_APP_PASSWORD",
-    },
-    {
-        "external_id": "poc-b",
-        "id": "poc-b",
-        "name": "Project B",
-        "db_host": "postgres-b",
-        "db_port": 5432,
-        "db_database": "project_b",
-        "db_database_env": "TENANT_B_DB_NAME",
-        "db_user": "project_b_user",
-        "password_key": "TENANT_B_APP_PASSWORD",
-    },
-)
-
-
 def tenant_payload(config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
     return {
         "tenant": {
@@ -101,7 +75,7 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        configs = tenant_configs(TENANTS)
+        configs = tenant_configs()
         if args.tenant_id:
             configs = [config for config in configs if config["external_id"] == args.tenant_id]
             if not configs:

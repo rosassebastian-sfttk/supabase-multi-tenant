@@ -9,32 +9,6 @@ import sys
 from common import psql, tenant_configs, tenant_env
 
 
-BASE_TENANTS = (
-    {
-        "external_id": "poc-a",
-        "id": "poc-a",
-        "name": "Project A",
-        "db_host": "postgres-a",
-        "db_port": 5432,
-        "db_database": "postgres",
-        "db_database_env": "TENANT_A_DB_NAME",
-        "db_user": "project_a_user",
-        "password_key": "TENANT_A_APP_PASSWORD",
-    },
-    {
-        "external_id": "poc-b",
-        "id": "poc-b",
-        "name": "Project B",
-        "db_host": "postgres-b",
-        "db_port": 5432,
-        "db_database": "postgres",
-        "db_database_env": "TENANT_B_DB_NAME",
-        "db_user": "project_b_user",
-        "password_key": "TENANT_B_APP_PASSWORD",
-    },
-)
-
-
 def sql_query(config: dict[str, str], env: dict[str, str], port: int, username: str | None = None, password: str | None = None):
     target_name = username or f"{config['db_user']}.{config['external_id']}"
     target_password = password or env[config["password_key"]]
@@ -53,7 +27,7 @@ def main() -> int:
     parser.add_argument("--id", required=True)
     args = parser.parse_args()
     try:
-        configs = tenant_configs(BASE_TENANTS)
+        configs = tenant_configs()
         target = next((config for config in configs if config["id"] == args.id), None)
         if target is None:
             raise ValueError(f"Unknown project: {args.id}")

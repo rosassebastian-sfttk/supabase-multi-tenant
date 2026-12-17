@@ -13,9 +13,10 @@ from typing import Sequence
 
 os.environ["POC_STACK"] = "full"
 
-from common import PROJECT_DIR, load_env, tenant_env
+from common import PROJECT_DIR, compose_project_name, load_env, tenant_env
 from project_compose import render, validate_envoy
 from project_registry import (
+    base_tenant_configs,
     operator_lock,
     create_project,
     get_project,
@@ -26,15 +27,22 @@ from project_registry import (
 )
 
 
-STATIC_TENANTS = (
-    {"id": "poc-a", "name": "Project A", "host": "poc-a.localhost", "studio_port_key": "STUDIO_A_PORT", "service": "postgres-a"},
-    {"id": "poc-b", "name": "Project B", "host": "poc-b.localhost", "studio_port_key": "STUDIO_B_PORT", "service": "postgres-b"},
+STATIC_TENANTS = tuple(
+    {
+        "id": tenant["id"],
+        "name": tenant["name"],
+        "host": f"{tenant['id']}.localhost",
+        "studio_port_key": f"STUDIO_{tenant['suffix']}_PORT",
+        "service": tenant["db_host"],
+    }
+    for tenant in base_tenant_configs()
 )
 STEPS = (
     "dedicated-services",
     "project-features",
     "supavisor-registration",
     "storage-registration",
+    "storage-permissions",
     "realtime-registration",
     "gateway-publication",
     "functional-verification",
@@ -108,7 +116,7 @@ def compose(*arguments: str, timeout: int = 900, quiet: bool = False) -> None:
             "docker",
             "compose",
             "--project-name",
-            "supabase-multitenant-dev",
+            compose_project_name(),
             "--env-file",
             ".env.dev",
             "--file",
@@ -202,15 +210,46 @@ def provision(project_id: str, name: str, *, quiet: bool = False) -> int:
         for step in ("dedicated-services", "project-features"):
             add_step(project_id, step)
 
-        register_service(project_id, "register_tenants.py", "supavisor-registration", "Supavisor registration", quiet=quiet)
-        register_service(project_id, "register_storage_tenants.py", "storage-registration", "Storage tenant registration", quiet=quiet)
-        register_service(project_id, "register_realtime_tenants.py", "realtime-registration", "Realtime tenant registration", quiet=quiet)
+        register_service(
+            project_id,
+            "register_tenants.py",
+            "supavisor-registration",
+            "Supavisor registration",
+            quiet=quiet,
+        )
+        register_service(
+            project_id,
+            "register_storage_tenants.py",
+            "storage-registration",
+            "Storage tenant registration",
+            quiet=quiet,
+        )
+        register_service(
+            project_id,
+            "apply_storage_permissions.py",
+            "storage-permissions",
+            "Storage membership policy setup",
+            quiet=quiet,
+        )
+        register_service(
+            project_id,
+            "register_realtime_tenants.py",
+            "realtime-registration",
+            "Realtime tenant registration",
+            quiet=quiet,
+        )
 
         publish_gateway(project_id, quiet=quiet)
         project = get_project(project_id)
         if not project:
             raise ProvisioningError(f"Project {project_id} disappeared from the catalog")
         verify_project(project, quiet=quiet)
+        run_checked(
+            "project Storage membership checks",
+            ("node", "scripts/verify_storage_access.mjs", "--project-ids", project_id),
+            timeout=240,
+            quiet=quiet,
+        )
         add_step(project_id, "functional-verification")
         update_project(project_id, state="ready", last_error=None)
         render()
