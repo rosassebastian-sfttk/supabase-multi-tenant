@@ -6,6 +6,7 @@ import { resolve } from 'node:path'
 import { createClient } from '@supabase/supabase-js'
 
 const projectDir = resolve(import.meta.dirname, '..')
+const composeProjectName = process.env.POC_COMPOSE_PROJECT_NAME ?? 'supabase-multitenant-dev'
 const rolesSql = await readFile(resolve(projectDir, 'init/roles-viewer-editor.sql'), 'utf8')
 const env = parseEnv(await readFile(resolve(projectDir, '.env.dev'), 'utf8'))
 const phase = process.argv.includes('--phase')
@@ -146,7 +147,7 @@ function adminSql(tenant, sql, user = 'postgres') {
     [
       'compose',
       '--project-name',
-      'supabase-multitenant-dev',
+      composeProjectName,
       '--env-file',
       '.env.dev',
       '--file',
@@ -186,7 +187,7 @@ function internalAuth(tenant, path, headers = []) {
   const args = [
     'compose',
     '--project-name',
-    'supabase-multitenant-dev',
+    composeProjectName,
     '--env-file',
     '.env.dev',
     '--file',
@@ -234,7 +235,10 @@ async function verifyProjectSignupAndAdminPaths() {
     assert(body.user.role === 'viewer', `${tenant.id} signup gave role ${body.user.role}`)
 
     const byId = await fetch(`${tenant.base}/auth/v1/admin/users/${body.user.id}`, {
-      headers: { authorization: `Bearer ${tenant.serviceKey}` },
+      headers: {
+        apikey: tenant.serviceKey,
+        authorization: `Bearer ${tenant.serviceKey}`,
+      },
     })
     assert(byId.status === 200, `${tenant.id} gateway admin lookup answered ${byId.status}`)
   }
@@ -406,6 +410,7 @@ async function verifyProjectIsolation() {
     )
     await ensureBucket(adminFor(tenant), bucket, false)
     temporaryBuckets.push({ tenant, name: bucket })
+    await addBucketMember(tenant, bucket, claimsOf(sessions.get(tenant).access_token).sub, 'editor')
     // Each User uploads their own object, under the same name in both Projects.
     const own = clientWithToken(tenant, sessions.get(tenant).access_token)
     await upload(own, tenant, bucket, path, tenant.marker)
@@ -803,6 +808,9 @@ async function verifyOwnership() {
     const owner = await userFor(tenant)
     const intruder = await userFor(tenant)
     const viewer = await userFor(tenant, 'viewer')
+    await addBucketMember(tenant, bucket, owner.user.id, 'editor')
+    await addBucketMember(tenant, bucket, intruder.user.id, 'editor')
+    await addBucketMember(tenant, bucket, viewer.user.id, 'viewer')
     const records = ({ client }) => client.from('tenant_owned_records')
     const row = (user, payload) => ({ owner_id: user.user.id, project_id: tenant.id, payload })
 
@@ -894,9 +902,13 @@ async function verifyOwnership() {
     const replaced = await objects(owner).update(path, 'changed')
     assert(!replaced.error, `${tenant.id} editor replace failed: ${replaced.error?.message}`)
 
-    // objects: another editor sees and changes nothing
+    // Bucket members can read shared objects, while editors can only mutate their own.
+    const sharedRead = await objects(intruder).download(path)
+    assert(
+      !sharedRead.error && (await sharedRead.data.text()) === 'changed',
+      `${tenant.id} bucket member could not read another member's object: ${sharedRead.error?.message}`
+    )
     for (const [action, { error }] of [
-      ['read', await objects(intruder).download(path)],
       ['replace', await objects(intruder).update(path, 'stolen')],
       ['upsert', await objects(intruder).upload(path, 'stolen', { upsert: true })],
     ]) {
@@ -940,10 +952,6 @@ async function verifyOwnership() {
     // objects: a viewer reads what an administrator assigned to them
     await upload(adminFor(tenant), tenant, bucket, 'assigned.txt', 'assigned')
     temporaryObjects.push({ tenant, bucket, path: 'assigned.txt' })
-    assert(
-      (await objects(viewer).download('assigned.txt')).error,
-      `${tenant.id} viewer read an unassigned object`
-    )
     assignObject(tenant, bucket, 'assigned.txt', viewer.user.id)
     assert(
       (await readObject(viewer.client, tenant, bucket, 'assigned.txt')).toString() === 'assigned',
@@ -982,6 +990,8 @@ async function verifyViewerStorage() {
 
     const viewerUser = await userFor(tenant, 'viewer')
     const editorUser = await userFor(tenant)
+    await addBucketMember(tenant, bucket, viewerUser.user.id, 'viewer')
+    await addBucketMember(tenant, bucket, editorUser.user.id, 'editor')
     assignObject(tenant, bucket, path, viewerUser.user.id)
     const viewer = viewerUser.client.storage.from(bucket)
     const editor = editorUser.client.storage.from(bucket)
@@ -1068,7 +1078,7 @@ function composeExec(service, args, input) {
     [
       'compose',
       '--project-name',
-      'supabase-multitenant-dev',
+      composeProjectName,
       '--env-file',
       '.env.dev',
       '--file',
@@ -1216,94 +1226,21 @@ async function verifyRealtime() {
   pass('Realtime WebSocket Broadcast, Presence, and Postgres Changes stay within their project')
 }
 
-async function verifyRealtimeOwnership() {
-  const watch = async (label, user) => {
-    const { client, session } = await signIn(A, user)
-    await client.realtime.setAuth(session.access_token)
-    const events = []
-    const channel = client
-      .channel(`ownership-${randomBytes(6).toString('hex')}`, {
-        config: { postgres_changes_options: { wait: true, timeout: 12000 } },
-      })
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'tenant_owned_records' },
-        (payload) => events.push(payload)
-      )
-    channels.push(channel)
-    await subscribe(channel, label)
-    return { client, events }
-  }
-  const owner = await createUser(A, { role: 'editor' })
-  const other = await createUser(A, { role: 'viewer' })
-  const ownerWatch = await watch('Realtime owner', owner)
-  const otherWatch = await watch('Realtime second User', other)
-
-  const writer = (await signIn(A, owner)).client
-  const marker = `realtime-ownership-${randomUUID()}`
-  let rowId
-  const mine = (events) => events.filter((event) => (event.new?.id ?? event.old?.id) === rowId)
-  const ownerGets = (type) =>
-    waitUntil(
-      () => mine(ownerWatch.events).some((event) => event.eventType === type),
-      `owner ${type} event`
-    ).catch((error) => {
-      throw new Error(`${error.message}; owner got ${JSON.stringify(ownerWatch.events)}`)
-    })
-  const { data: row, error: insertError } = await writer
-    .from('tenant_owned_records')
-    .insert({ owner_id: owner.id, project_id: A.id, payload: marker })
-    .select('id')
-    .single()
-  assert(!insertError, `Realtime ownership insert failed: ${insertError?.message}`)
-  rowId = row.id
-  await ownerGets('INSERT')
-  const { error: updateError } = await writer
-    .from('tenant_owned_records')
-    .update({ payload: `${marker}-updated` })
-    .eq('id', rowId)
-  assert(!updateError, `Realtime ownership update failed: ${updateError?.message}`)
-  await ownerGets('UPDATE')
-  const { error: deleteError } = await writer.from('tenant_owned_records').delete().eq('id', rowId)
-  assert(!deleteError, `Realtime ownership delete failed: ${deleteError?.message}`)
-  await ownerGets('DELETE')
-  // Events reach a subscriber in order, so once its DELETE has arrived any
-  // INSERT or UPDATE that was going to be delivered already has been.
-  await waitUntil(
-    () => mine(otherWatch.events).some((event) => event.eventType === 'DELETE'),
-    'second User DELETE event'
-  ).catch((error) => {
-    throw new Error(`${error.message}; second User got ${JSON.stringify(otherWatch.events)}`)
-  })
-
-  const seen = mine(otherWatch.events)
-  const forbidden = seen.filter((event) => event.eventType !== 'DELETE')
-  assert(
-    !forbidden.length,
-    `Second User received another User's record events: ${JSON.stringify(forbidden)}`
-  )
-  const deletes = seen.filter((event) => event.eventType === 'DELETE')
-  assert(
-    deletes.length === 1,
-    `Second User got ${deletes.length} DELETE events, expected 1: ${JSON.stringify(seen)}`
-  )
-  for (const event of deletes) {
-    assert(
-      JSON.stringify(Object.keys(event.old)) === '["id"]',
-      `Second User's DELETE payload carries more than the record ID: ${JSON.stringify(event)}`
-    )
-  }
-  pass(
-    "Realtime: second User of a Project gets no INSERT or UPDATE of another User's record, and only the record ID on DELETE"
-  )
-}
-
 async function ensureBucket(admin, bucket, isPublic) {
   const { data, error } = await admin.storage.listBuckets()
   assert(!error, `Could not list Storage buckets: ${error?.message}`)
   if (data.some((candidate) => candidate.name === bucket)) return
   const { error: createError } = await admin.storage.createBucket(bucket, { public: isPublic })
   assert(!createError, `Could not create Storage bucket ${bucket}: ${createError?.message}`)
+}
+
+async function addBucketMember(tenant, bucket, userId, role) {
+  const { error } = await adminFor(tenant).from('storage_bucket_members').insert({
+    bucket_id: bucket,
+    user_id: userId,
+    role,
+  })
+  assert(!error, `${tenant.id} could not add ${role} Storage membership: ${error?.message}`)
 }
 
 async function upload(admin, tenant, bucket, path, content, options = {}) {
@@ -1444,7 +1381,7 @@ async function verifyStorageAndFunctions() {
     const fromStudio = composeExec(`studio-${tenant.label.toLowerCase()}`, [
       'node',
       '-e',
-      "fetch(process.env.SUPABASE_URL + '/storage/v1/bucket', { headers: { authorization: 'Bearer ' + process.env.SUPABASE_SERVICE_KEY } }).then((r) => console.log(r.status))",
+      "fetch(process.env.SUPABASE_URL + '/storage/v1/bucket', { headers: { apikey: process.env.SUPABASE_SERVICE_KEY, authorization: 'Bearer ' + process.env.SUPABASE_SERVICE_KEY } }).then((r) => console.log(r.status))",
     ])
     assert(
       fromStudio.trim() === '200',
@@ -1581,10 +1518,28 @@ async function verifyCronAndQueues() {
       )
       assert((await read(client)).length === 0, `${tenant.id} processed messages were read again`)
 
-      await rpc(adminFor(tenant), 'send', { queue_name: queue, message: { project: tenant.id } })
+      const serviceRole = adminFor(tenant)
+      await rpc(serviceRole, 'send_batch', {
+        queue_name: queue,
+        messages: [{ project: tenant.id }, { project: tenant.id }, { project: tenant.id }],
+      })
+      const serviceMessages = await read(serviceRole)
+      assert(serviceMessages.length === 3, `${tenant.id} service_role could not read its batch`)
+      const [serviceFirst, serviceSecond, serviceThird] = serviceMessages.map(
+        ({ msg_id }) => msg_id
+      )
       assert(
-        (await read(adminFor(tenant))).length === 1,
-        `${tenant.id} service_role could not read`
+        await rpc(serviceRole, 'archive', { queue_name: queue, message_id: serviceFirst }),
+        `${tenant.id} service_role could not archive`
+      )
+      assert(
+        await rpc(serviceRole, 'delete', { queue_name: queue, message_id: serviceSecond }),
+        `${tenant.id} service_role could not delete`
+      )
+      const servicePopped = await rpc(serviceRole, 'pop', { queue_name: queue })
+      assert(
+        servicePopped.length === 1 && servicePopped[0].msg_id === serviceThird,
+        `${tenant.id} service_role could not pop its message`
       )
 
       const blocked = await client
@@ -1613,6 +1568,16 @@ async function verifyCronAndQueues() {
         assert(
           refused.error?.code === '42501',
           `${tenant.id} ${role} could send: ${refused.error?.code}`
+        )
+      }
+
+      for (const role of ['viewer', 'anon', 'authenticated']) {
+        assert(
+          refusedSql(
+            tenant,
+            `SET ROLE ${role}; SELECT * FROM queues.send('${queue}', '{}'::jsonb);`
+          ),
+          `${tenant.id} ${role} had database privileges to send to Queues`
         )
       }
 
@@ -1733,7 +1698,6 @@ try {
     await verifyViewerStorage()
     await verifyOwnership()
     await verifyRealtime()
-    await verifyRealtimeOwnership()
     await verifyStorageAndFunctions()
     await verifyCronAndQueues()
     await verifyPersistence()

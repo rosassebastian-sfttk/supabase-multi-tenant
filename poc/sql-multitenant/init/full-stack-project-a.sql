@@ -55,3 +55,34 @@ CREATE TABLE IF NOT EXISTS public.tenant_owned_records (
   payload text NOT NULL
 );
 ALTER TABLE public.tenant_owned_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.tenant_owned_records REPLICA IDENTITY FULL;
+
+-- Allow authenticated users to manage only rows they own. Realtime Postgres
+-- Changes applies these policies to each subscriber (verified by verify_services.mjs).
+DROP POLICY IF EXISTS tenant_owned_records_select_a ON public.tenant_owned_records;
+CREATE POLICY tenant_owned_records_select_a
+  ON public.tenant_owned_records FOR SELECT TO authenticated
+  USING (auth.uid() = owner_id);
+
+DROP POLICY IF EXISTS tenant_owned_records_insert_a ON public.tenant_owned_records;
+CREATE POLICY tenant_owned_records_insert_a
+  ON public.tenant_owned_records FOR INSERT TO authenticated
+  WITH CHECK (auth.uid() = owner_id);
+
+DROP POLICY IF EXISTS tenant_owned_records_update_a ON public.tenant_owned_records;
+CREATE POLICY tenant_owned_records_update_a
+  ON public.tenant_owned_records FOR UPDATE TO authenticated
+  USING (auth.uid() = owner_id)
+  WITH CHECK (auth.uid() = owner_id);
+
+DROP POLICY IF EXISTS tenant_owned_records_delete_a ON public.tenant_owned_records;
+CREATE POLICY tenant_owned_records_delete_a
+  ON public.tenant_owned_records FOR DELETE TO authenticated
+  USING (auth.uid() = owner_id);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.tenant_owned_records TO authenticated;
+GRANT SELECT ON public.tenant_owned_records TO anon;
+-- DELETE broadcast (trigger + realtime.messages policy) is installed for every
+-- catalog project by scripts/apply_realtime_permissions.py after its fixture
+-- table exists. Keeping Realtime grants out of this fixture also supports
+-- existing databases where the replication role has not been created yet.

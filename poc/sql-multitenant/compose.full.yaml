@@ -1,4 +1,4 @@
-name: supabase-multitenant-dev
+name: ${POC_COMPOSE_PROJECT_NAME:-supabase-multitenant-dev}
 
 services:
   postgres-a:
@@ -8,11 +8,16 @@ services:
       PGPORT: '5432'
       POSTGRES_PORT: '5432'
       PGPASSWORD: ${TENANT_A_ADMIN_PASSWORD:?Generate .env.dev first}
+      TENANT_A_ADMIN_PASSWORD: ${TENANT_A_ADMIN_PASSWORD:?Generate .env.dev first}
+      TENANT_A_APP_PASSWORD: ${TENANT_A_APP_PASSWORD:?Generate .env.dev first}
+      TENANT_ADMIN_PASSWORD: ${TENANT_A_ADMIN_PASSWORD:?Generate .env.dev first}
       PGDATABASE: ${TENANT_A_DB_NAME:-postgres}
       JWT_EXP: '3600'
     volumes:
       - ./init/00-bootstrap-supabase-roles.sh:/docker-entrypoint-initdb.d/00-bootstrap-supabase-roles.sh:ro
       - ./init/full-stack-project-a.sh:/docker-entrypoint-initdb.d/10-project-a.sh:ro
+      - ./init/zz-fix-authenticator-password.sh:/docker-entrypoint-initdb.d/zz-fix-authenticator-password.sh:ro
+      - ./init/zz-fix-realtime-schema-permissions.sh:/docker-entrypoint-initdb.d/zz-fix-realtime-schema-permissions.sh:ro
       - ../../docker/volumes/db/realtime.sql:/docker-entrypoint-initdb.d/migrations/99-realtime.sql:ro
       - ../../docker/volumes/db/webhooks.sql:/docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql:ro
       - ../../docker/volumes/db/roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:ro
@@ -40,11 +45,16 @@ services:
       PGPORT: '5432'
       POSTGRES_PORT: '5432'
       PGPASSWORD: ${TENANT_B_ADMIN_PASSWORD:?Generate .env.dev first}
+      TENANT_B_ADMIN_PASSWORD: ${TENANT_B_ADMIN_PASSWORD:?Generate .env.dev first}
+      TENANT_B_APP_PASSWORD: ${TENANT_B_APP_PASSWORD:?Generate .env.dev first}
+      TENANT_ADMIN_PASSWORD: ${TENANT_B_ADMIN_PASSWORD:?Generate .env.dev first}
       PGDATABASE: ${TENANT_B_DB_NAME:-postgres}
       JWT_EXP: '3600'
     volumes:
       - ./init/00-bootstrap-supabase-roles.sh:/docker-entrypoint-initdb.d/00-bootstrap-supabase-roles.sh:ro
       - ./init/full-stack-project-b.sh:/docker-entrypoint-initdb.d/10-project-b.sh:ro
+      - ./init/zz-fix-authenticator-password.sh:/docker-entrypoint-initdb.d/zz-fix-authenticator-password.sh:ro
+      - ./init/zz-fix-realtime-schema-permissions.sh:/docker-entrypoint-initdb.d/zz-fix-realtime-schema-permissions.sh:ro
       - ../../docker/volumes/db/realtime.sql:/docker-entrypoint-initdb.d/migrations/99-realtime.sql:ro
       - ../../docker/volumes/db/webhooks.sql:/docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql:ro
       - ../../docker/volumes/db/roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:ro
@@ -230,7 +240,7 @@ services:
       GOTRUE_DB_DRIVER: postgres
       GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${TENANT_A_ADMIN_PASSWORD}@postgres-a:5432/${TENANT_A_DB_NAME:-postgres}
       GOTRUE_SITE_URL: http://poc-a.localhost:${API_GW_PORT}
-      GOTRUE_URI_ALLOW_LIST: http://poc-a.localhost:${API_GW_PORT},http://localhost:18010
+      GOTRUE_URI_ALLOW_LIST: http://poc-a.localhost:${API_GW_PORT},http://localhost:${STUDIO_A_PORT:-18010}
       GOTRUE_DISABLE_SIGNUP: 'false'
       GOTRUE_JWT_ADMIN_ROLES: service_role
       GOTRUE_JWT_AUD: authenticated
@@ -270,7 +280,7 @@ services:
       GOTRUE_DB_DRIVER: postgres
       GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${TENANT_B_ADMIN_PASSWORD}@postgres-b:5432/${TENANT_B_DB_NAME:-postgres}
       GOTRUE_SITE_URL: http://poc-b.localhost:${API_GW_PORT}
-      GOTRUE_URI_ALLOW_LIST: http://poc-b.localhost:${API_GW_PORT},http://localhost:18020
+      GOTRUE_URI_ALLOW_LIST: http://poc-b.localhost:${API_GW_PORT},http://localhost:${STUDIO_B_PORT:-18020}
       GOTRUE_DISABLE_SIGNUP: 'false'
       GOTRUE_JWT_ADMIN_ROLES: service_role
       GOTRUE_JWT_AUD: authenticated
@@ -583,4 +593,4 @@ volumes:
 
 networks:
   poc:
-    name: supabase-multitenant-dev-net
+    name: ${POC_NETWORK_NAME:-supabase-multitenant-dev-net}

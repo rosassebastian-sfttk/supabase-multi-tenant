@@ -23,7 +23,7 @@ static_resources:
                       '@type': type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
                       log_format:
                         text_format_source:
-                          inline_string: "%REQ(:AUTHORITY)% %REQ(:METHOD)% %REQ(:PATH)% %RESPONSE_CODE%\n"
+                          inline_string: "%REQ(:AUTHORITY)% %REQ(:METHOD)% %RESPONSE_CODE%\n"
                 route_config:
                   name: project_host_routes
                   virtual_hosts:
@@ -35,8 +35,8 @@ static_resources:
                           - safe_regex:
                               regex: '.*'
                         allow_methods: 'GET,POST,PUT,PATCH,DELETE,OPTIONS,HEAD'
-                        allow_headers: 'authorization,apikey,content-type,x-client-info,x-supabase-api-version,x-upsert'
-                        expose_headers: 'content-range,location,range,server-timing'
+                        allow_headers: 'authorization,apikey,content-type,x-client-info,x-supabase-api-version,x-upsert,tus-resumable,upload-length,upload-metadata,upload-offset,upload-concat,upload-defer-length,cache-control,x-signature,x-source'
+                        expose_headers: 'content-range,location,range,server-timing,tus-resumable,upload-offset,upload-length,upload-metadata'
                         max_age: '3600'
                       request_headers_to_add: &trusted_tenant_headers
                         - header:
@@ -47,6 +47,10 @@ static_resources:
                             key: x-forwarded-port
                             value: '%DOWNSTREAM_LOCAL_PORT%'
                           append_action: OVERWRITE_IF_EXISTS_OR_ADD
+                      typed_per_filter_config:
+                        envoy.filters.http.jwt_authn:
+                          '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                          requirement_name: tenant_a
                       routes:
                         - name: project_a_graphql
                           match:
@@ -67,6 +71,68 @@ static_resources:
                             cluster: rest_a
                             prefix_rewrite: /
                             timeout: 30s
+                        - name: project_a_storage_public
+                          match:
+                            prefix: /storage/v1/object/public/
+                            headers:
+                              - name: ':method'
+                                string_match:
+                                  safe_regex:
+                                    regex: GET|HEAD
+                          route:
+                            cluster: storage_api
+                            prefix_rewrite: /object/public/
+                            timeout: 30s
+                          typed_per_filter_config:
+                            envoy.filters.http.jwt_authn:
+                              '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                              disabled: true
+                          request_headers_to_add:
+                            - header:
+                                key: x-forwarded-prefix
+                                value: /storage/v1
+                              append_action: OVERWRITE_IF_EXISTS_OR_ADD
+                        - name: project_a_storage_render_public
+                          match:
+                            prefix: /storage/v1/render/image/public/
+                            headers:
+                              - name: ':method'
+                                string_match:
+                                  safe_regex:
+                                    regex: GET|HEAD
+                          route:
+                            cluster: storage_api
+                            prefix_rewrite: /render/image/public/
+                            timeout: 30s
+                          typed_per_filter_config:
+                            envoy.filters.http.jwt_authn:
+                              '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                              disabled: true
+                          request_headers_to_add:
+                            - header:
+                                key: x-forwarded-prefix
+                                value: /storage/v1
+                              append_action: OVERWRITE_IF_EXISTS_OR_ADD
+                        - name: project_a_storage_signed
+                          match:
+                            prefix: /storage/v1/object/sign/
+                            headers:
+                              - name: ':method'
+                                string_match:
+                                  exact: GET
+                          route:
+                            cluster: storage_api
+                            prefix_rewrite: /object/sign/
+                            timeout: 30s
+                          typed_per_filter_config:
+                            envoy.filters.http.jwt_authn:
+                              '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                              disabled: true
+                          request_headers_to_add:
+                            - header:
+                                key: x-forwarded-prefix
+                                value: /storage/v1
+                              append_action: OVERWRITE_IF_EXISTS_OR_ADD
                         - name: project_a_storage
                           match:
                             prefix: /storage/v1/
@@ -84,13 +150,18 @@ static_resources:
                             prefix: /realtime/v1/api/tenants
                           direct_response:
                             status: 404
+                          typed_per_filter_config:
+                            envoy.filters.http.jwt_authn:
+                              '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                              disabled: true
                         - name: project_a_realtime
                           match:
                             prefix: /realtime/v1/
                           route:
                             cluster: realtime_api
                             prefix_rewrite: /socket/
-                            timeout: 30s
+                            timeout: 0s
+                            idle_timeout: 300s
                         - name: project_a_functions
                           match:
                             prefix: /functions/v1/
@@ -115,11 +186,19 @@ static_resources:
                             prefix: /
                           direct_response:
                             status: 404
+                          typed_per_filter_config:
+                            envoy.filters.http.jwt_authn:
+                              '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                              disabled: true
                     - name: project_b
                       domains:
                         - 'poc-b.localhost:*'
                       cors: *cors
                       request_headers_to_add: *trusted_tenant_headers
+                      typed_per_filter_config:
+                        envoy.filters.http.jwt_authn:
+                          '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                          requirement_name: tenant_b
                       routes:
                         - name: project_b_graphql
                           match:
@@ -140,6 +219,68 @@ static_resources:
                             cluster: rest_b
                             prefix_rewrite: /
                             timeout: 30s
+                        - name: project_b_storage_public
+                          match:
+                            prefix: /storage/v1/object/public/
+                            headers:
+                              - name: ':method'
+                                string_match:
+                                  safe_regex:
+                                    regex: GET|HEAD
+                          route:
+                            cluster: storage_api
+                            prefix_rewrite: /object/public/
+                            timeout: 30s
+                          typed_per_filter_config:
+                            envoy.filters.http.jwt_authn:
+                              '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                              disabled: true
+                          request_headers_to_add:
+                            - header:
+                                key: x-forwarded-prefix
+                                value: /storage/v1
+                              append_action: OVERWRITE_IF_EXISTS_OR_ADD
+                        - name: project_b_storage_render_public
+                          match:
+                            prefix: /storage/v1/render/image/public/
+                            headers:
+                              - name: ':method'
+                                string_match:
+                                  safe_regex:
+                                    regex: GET|HEAD
+                          route:
+                            cluster: storage_api
+                            prefix_rewrite: /render/image/public/
+                            timeout: 30s
+                          typed_per_filter_config:
+                            envoy.filters.http.jwt_authn:
+                              '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                              disabled: true
+                          request_headers_to_add:
+                            - header:
+                                key: x-forwarded-prefix
+                                value: /storage/v1
+                              append_action: OVERWRITE_IF_EXISTS_OR_ADD
+                        - name: project_b_storage_signed
+                          match:
+                            prefix: /storage/v1/object/sign/
+                            headers:
+                              - name: ':method'
+                                string_match:
+                                  exact: GET
+                          route:
+                            cluster: storage_api
+                            prefix_rewrite: /object/sign/
+                            timeout: 30s
+                          typed_per_filter_config:
+                            envoy.filters.http.jwt_authn:
+                              '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                              disabled: true
+                          request_headers_to_add:
+                            - header:
+                                key: x-forwarded-prefix
+                                value: /storage/v1
+                              append_action: OVERWRITE_IF_EXISTS_OR_ADD
                         - name: project_b_storage
                           match:
                             prefix: /storage/v1/
@@ -157,13 +298,18 @@ static_resources:
                             prefix: /realtime/v1/api/tenants
                           direct_response:
                             status: 404
+                          typed_per_filter_config:
+                            envoy.filters.http.jwt_authn:
+                              '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                              disabled: true
                         - name: project_b_realtime
                           match:
                             prefix: /realtime/v1/
                           route:
                             cluster: realtime_api
                             prefix_rewrite: /socket/
-                            timeout: 30s
+                            timeout: 0s
+                            idle_timeout: 300s
                         - name: project_b_functions
                           match:
                             prefix: /functions/v1/
@@ -188,11 +334,22 @@ static_resources:
                             prefix: /
                           direct_response:
                             status: 404
+                          typed_per_filter_config:
+                            envoy.filters.http.jwt_authn:
+                              '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+                              disabled: true
                     # GENERATED_PROJECT_VHOSTS
                 http_filters:
                   - name: envoy.filters.http.cors
                     typed_config:
                       '@type': type.googleapis.com/envoy.extensions.filters.http.cors.v3.Cors
+                  - name: envoy.filters.http.jwt_authn
+                    typed_config:
+                      '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
+                      providers:
+                        # GENERATED_PROJECT_JWT_PROVIDERS
+                      requirement_map:
+                        # GENERATED_PROJECT_JWT_REQUIREMENTS
                   - name: envoy.filters.http.router
                     typed_config:
                       '@type': type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
