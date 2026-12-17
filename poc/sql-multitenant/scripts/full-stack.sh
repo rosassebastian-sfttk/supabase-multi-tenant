@@ -41,6 +41,21 @@ project_postgres_services() {
   PYTHONPATH="$PROJECT_DIR/scripts" POC_STACK=full python3 -c 'from project_registry import list_projects; print(" ".join(project["service_names"]["postgres"] for project in list_projects()))'
 }
 
+# PostgREST answers 503 for every route when an exposed schema is missing, so `queues`
+# must exist before `rest` starts. Its contents come later from project-cron-queues.sql.
+create_queues_schema() {
+  for service in "$@"; do
+    attempt=0
+    # TCP only: the temporary server of a first-time init listens on the socket alone.
+    until compose exec -T "$service" sh -c \
+      'psql -h 127.0.0.1 -U postgres -d "$POSTGRES_DB" -qX -v ON_ERROR_STOP=1 -c "CREATE SCHEMA IF NOT EXISTS queues"' </dev/null; do
+      attempt=$((attempt + 1))
+      [ "$attempt" -lt 30 ] || { echo "Could not create the queues schema on $service" >&2; exit 1; }
+      sleep 2
+    done
+  done
+}
+
 require_env() {
   if [ ! -f "$ENV_FILE" ]; then
     echo "Missing .env.dev. Run: python3 scripts/init_full_env.py" >&2
@@ -91,6 +106,7 @@ case "${1:-help}" in
   config)
     require_env
     compose config --quiet
+    compose config --format json | POC_STACK=full python3 scripts/verify_compose_target.py
     POC_STACK=full python3 scripts/project_compose.py validate
     echo "PASS: full stack Compose configuration is valid"
     ;;
@@ -99,7 +115,9 @@ case "${1:-help}" in
     check_prerequisites
     compose config --quiet
     dynamic_services=$(project_services)
-    compose up -d --wait metadata-db control-db postgres-a postgres-b supavisor realtime rustfs imgproxy
+    dynamic_postgres=$(project_postgres_services)
+    compose up -d --wait metadata-db control-db postgres-a postgres-b $dynamic_postgres supavisor realtime rustfs imgproxy
+    create_queues_schema postgres-a postgres-b $dynamic_postgres
     POC_STACK=full python3 scripts/ensure_bucket.py
     compose up -d --wait auth-a auth-b rest-a rest-b storage meta-a meta-b functions-a functions-b studio-a studio-b test-client $dynamic_services
     POC_STACK=full python3 scripts/prepare_projects.py

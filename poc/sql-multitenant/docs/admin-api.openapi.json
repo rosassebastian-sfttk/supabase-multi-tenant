@@ -465,9 +465,7 @@
           }
         },
         "type": "object",
-        "required": [
-          "username"
-        ],
+        "required": ["username"],
         "title": "AdminIdentity"
       },
       "ApiError": {
@@ -482,10 +480,7 @@
           }
         },
         "type": "object",
-        "required": [
-          "code",
-          "message"
-        ],
+        "required": ["code", "message"],
         "title": "ApiError"
       },
       "CreateProjectInput": {
@@ -505,10 +500,7 @@
         },
         "additionalProperties": false,
         "type": "object",
-        "required": [
-          "id",
-          "name"
-        ],
+        "required": ["id", "name"],
         "title": "CreateProjectInput",
         "examples": [
           {
@@ -524,9 +516,7 @@
           }
         },
         "type": "object",
-        "required": [
-          "error"
-        ],
+        "required": ["error"],
         "title": "ErrorEnvelope",
         "examples": [
           {
@@ -554,10 +544,7 @@
         },
         "additionalProperties": false,
         "type": "object",
-        "required": [
-          "username",
-          "password"
-        ],
+        "required": ["username", "password"],
         "title": "LoginInput",
         "examples": [
           {
@@ -577,9 +564,7 @@
           }
         },
         "type": "object",
-        "required": [
-          "projects"
-        ],
+        "required": ["projects"],
         "title": "ProjectList"
       },
       "ProjectProgress": {
@@ -597,10 +582,7 @@
           }
         },
         "type": "object",
-        "required": [
-          "completed_steps",
-          "total_steps"
-        ],
+        "required": ["completed_steps", "total_steps"],
         "title": "ProjectProgress"
       },
       "ProjectView": {
@@ -615,13 +597,7 @@
           },
           "state": {
             "type": "string",
-            "enum": [
-              "queued",
-              "provisioning",
-              "verifying",
-              "ready",
-              "failed"
-            ],
+            "enum": ["queued", "provisioning", "verifying", "ready", "failed"],
             "title": "State"
           },
           "progress": {
@@ -662,25 +638,14 @@
           }
         },
         "type": "object",
-        "required": [
-          "id",
-          "name",
-          "state",
-          "progress",
-          "api_url",
-          "anon_key",
-          "error"
-        ],
+        "required": ["id", "name", "state", "progress", "api_url", "anon_key", "error"],
         "title": "ProjectView",
         "examples": [
           {
             "id": "poc-e",
             "name": "Project E",
             "progress": {
-              "completed_steps": [
-                "dedicated-services",
-                "project-features"
-              ],
+              "completed_steps": ["dedicated-services", "project-features"],
               "total_steps": 8
             },
             "state": "provisioning"
@@ -702,11 +667,7 @@
           }
         },
         "type": "object",
-        "required": [
-          "admin",
-          "expires_at",
-          "csrf_token"
-        ],
+        "required": ["admin", "expires_at", "csrf_token"],
         "title": "SessionView"
       }
     },

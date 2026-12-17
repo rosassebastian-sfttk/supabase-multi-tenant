@@ -37,4 +37,42 @@ The full-stack suite completed with `poc-a`, `poc-b`, and the automatically prov
 
 The first test attempts exposed missing project app-password forwarding, insufficient privilege for the Storage policy reconciler, a missing schema-usage grant for viewer/editor, and cleanup/test-fixture assumptions that conflicted with bucket membership and the public gateway. Those were corrected before the successful runs above.
 
-The separate project-management API from another pull request is not part of the integrated `dev` base, so it was not included in this verification.
+The Storage-specific results above document an earlier integration run. The project-management API has since been integrated into `dev` and was exercised in the Cron and Queues integration run below.
+
+## Cron and Queues integration verification
+
+### Isolated environment
+
+- Full-stack Compose project `cron-pr9-fe7c193f` and network `cron-pr9-fe7c193f-net`, with host ports `32000` through `32010`, generated credentials, its own SQLite catalog, and project-scoped volumes.
+- PostgreSQL image `supabase/postgres:17.6.1.136`.
+- The existing `supabase-multitenant-dev` stack was stopped with its volumes retained for the isolated run, then restored. Validation and test operations used the isolated Compose project and catalog.
+
+No credentials or generated keys are included in this report.
+
+### Commands completed successfully
+
+```sh
+POC_COMPOSE_PROJECT_NAME=cron-pr9-fe7c193f ./scripts/full-stack.sh check
+POC_COMPOSE_PROJECT_NAME=cron-pr9-fe7c193f ./scripts/full-stack.sh config
+POC_COMPOSE_PROJECT_NAME=cron-pr9-fe7c193f ./scripts/full-stack.sh up
+POC_COMPOSE_PROJECT_NAME=cron-pr9-fe7c193f ./scripts/full-stack.sh verify
+POC_COMPOSE_PROJECT_NAME=cron-pr9-fe7c193f python3 -m pytest -q tests/test_admin_api.py
+POC_COMPOSE_PROJECT_NAME=cron-pr9-fe7c193f ADMIN_API_E2E_REQUIRE_NEW=1 \
+  ADMIN_API_E2E_PROJECT_ID=cron-api-review-2026-12-17 \
+  ADMIN_API_E2E_PROJECT_NAME='Cron API Review 2026-12-17' \
+  .venv-admin/bin/python scripts/verify_admin_api_e2e.py
+POC_COMPOSE_PROJECT_NAME=cron-pr9-fe7c193f ./scripts/check_upgrade_repeat.sh
+```
+
+The administrative API unit suite passed 13 tests. The HTTP end-to-end check created a new project through the administrative API and verified provisioning, restart recovery, authorization, and idempotent repeat creation. The full-stack verification passed for A, B, and both ready projects in the isolated catalog.
+
+### Coverage and results
+
+- The Compose configuration guard confirmed the configured project, network, and project-scoped volumes. A negative smoke test that forced Compose to report the default project name failed with the expected project mismatch.
+- Cron jobs with matching names executed only in their own project databases. Queue names and messages were isolated between projects. Individual and batch send, read, archive, delete, and pop operations passed for `editor` and `service_role`.
+- Database grants rejected `viewer`, `anon`, and `authenticated` for Queue operations. Cross-project tokens received authorization denials. Connection errors and timeouts were not counted as authorization results.
+- Repeating project setup preserved Cron jobs, pending and archived Queue messages, and application data. PostgreSQL restarts preserved those records and Cron continued to execute.
+- Existing Auth, Storage membership and persistence, Realtime including private deletes, Edge Function, project creation, and project service checks passed in the same isolated full-stack verification.
+- Python and shell syntax checks, Node.js syntax checks, Prettier checks for supported changed file types, and `git diff --check` passed.
+
+The Cron and Queues configuration is idempotent and applies to existing and new project databases. Cron management remains a database-administrator SQL operation. Queue users share queues within one project, and the current setup has no per-user queue ownership, cross-project messaging, automatic purge, or queue-management UI. Editors retain the `pgmq` management privileges needed by this local setup, including broader SQL management such as dropping or purging queues.

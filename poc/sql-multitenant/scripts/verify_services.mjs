@@ -1425,6 +1425,213 @@ async function verifyPersistence() {
   pass('A/B Postgres, Auth, and Storage data remain available after tenant database restarts')
 }
 
+function refusedSql(tenant, sql) {
+  try {
+    adminSql(tenant, sql)
+  } catch (error) {
+    return /permission denied/.test(String(error.stderr))
+  }
+  return false
+}
+
+async function verifyCronAndQueues() {
+  const suffix = randomBytes(4).toString('hex')
+  const queue = `verify_${suffix}`
+  const rlsQueue = `verify_rls_${suffix}`
+  const table = `public.cron_probe_${suffix}`
+  const job = `cron-probe-${suffix}`
+  const setupSql = await readFile(resolve(projectDir, 'init', 'project-cron-queues.sql'), 'utf8')
+  const rpc = async (client, fn, args) => {
+    const { data, error } = await client.schema('queues').rpc(fn, args)
+    assert(!error, `queues.${fn} failed: ${error?.message}`)
+    return data
+  }
+  const read = (client) => rpc(client, 'read', { queue_name: queue, sleep_seconds: 0, n: 10 })
+
+  try {
+    for (const tenant of [A, B]) {
+      adminSql(
+        tenant,
+        `SELECT pgmq.create('${queue}'); SELECT pgmq.create('${rlsQueue}');
+         ALTER TABLE pgmq.q_${rlsQueue} ENABLE ROW LEVEL SECURITY;
+         CREATE TABLE ${table} (project text);
+         SELECT cron.schedule('${job}', '2 seconds', $$INSERT INTO ${table} VALUES ('${tenant.id}')$$);
+         NOTIFY pgrst, 'reload schema';`
+      )
+    }
+
+    for (const tenant of [A, B]) {
+      let ran = ''
+      for (let attempt = 0; !ran && attempt < 20; attempt += 1) {
+        await new Promise((done) => setTimeout(done, 1000))
+        ran = adminSql(tenant, `SELECT string_agg(DISTINCT project, ',') FROM ${table};`).trim()
+      }
+      assert(ran === tenant.id, `${tenant.id} cron job did not write only its own rows: ${ran}`)
+      const command = adminSql(tenant, `SELECT command FROM cron.job WHERE jobname = '${job}';`)
+      assert(command.includes(`'${tenant.id}'`), `${tenant.id} has the wrong cron job: ${command}`)
+      for (const role of ['viewer', 'editor', 'anon', 'authenticated', 'service_role']) {
+        assert(
+          refusedSql(
+            tenant,
+            `SET ROLE ${role}; SELECT cron.schedule('denied', '* * * * *', 'SELECT 1');`
+          ),
+          `${tenant.id} ${role} could schedule a cron job`
+        )
+      }
+    }
+    pass('Cron jobs with the same name run in their own Project only, and no Role can schedule one')
+
+    const editors = new Map()
+    for (const tenant of [A, B]) {
+      const editor = await signIn(tenant, await createUser(tenant, { role: 'editor' }))
+      editors.set(tenant.id, editor)
+      await rpc(editor.client, 'send', { queue_name: queue, message: { project: tenant.id } })
+      await rpc(editor.client, 'send_batch', {
+        queue_name: queue,
+        messages: [{ project: tenant.id }, { project: tenant.id }],
+      })
+    }
+    for (const tenant of [A, B]) {
+      const { client } = editors.get(tenant.id)
+      const messages = await read(client)
+      assert(
+        messages.length === 3 && messages.every(({ message }) => message.project === tenant.id),
+        `${tenant.id} queue did not return exactly its own messages`
+      )
+      const [first, second, third] = messages.map(({ msg_id }) => msg_id)
+      assert(
+        await rpc(client, 'archive', { queue_name: queue, message_id: first }),
+        'archive failed'
+      )
+      assert(
+        adminSql(tenant, `SELECT msg_id FROM pgmq.a_${queue};`).trim() === String(first),
+        `${tenant.id} archive did not move the message`
+      )
+      assert(
+        await rpc(client, 'delete', { queue_name: queue, message_id: second }),
+        'delete failed'
+      )
+      const popped = await rpc(client, 'pop', { queue_name: queue })
+      assert(
+        popped.length === 1 && popped[0].msg_id === third,
+        `${tenant.id} pop returned the wrong message`
+      )
+      assert((await read(client)).length === 0, `${tenant.id} processed messages were read again`)
+
+      const serviceRole = adminFor(tenant)
+      await rpc(serviceRole, 'send_batch', {
+        queue_name: queue,
+        messages: [{ project: tenant.id }, { project: tenant.id }, { project: tenant.id }],
+      })
+      const serviceMessages = await read(serviceRole)
+      assert(serviceMessages.length === 3, `${tenant.id} service_role could not read its batch`)
+      const [serviceFirst, serviceSecond, serviceThird] = serviceMessages.map(
+        ({ msg_id }) => msg_id
+      )
+      assert(
+        await rpc(serviceRole, 'archive', { queue_name: queue, message_id: serviceFirst }),
+        `${tenant.id} service_role could not archive`
+      )
+      assert(
+        await rpc(serviceRole, 'delete', { queue_name: queue, message_id: serviceSecond }),
+        `${tenant.id} service_role could not delete`
+      )
+      const servicePopped = await rpc(serviceRole, 'pop', { queue_name: queue })
+      assert(
+        servicePopped.length === 1 && servicePopped[0].msg_id === serviceThird,
+        `${tenant.id} service_role could not pop its message`
+      )
+
+      const blocked = await client
+        .schema('queues')
+        .rpc('send', { queue_name: rlsQueue, message: {} })
+      assert(blocked.error?.code === '42501', `${tenant.id} editor wrote to a queue with RLS on`)
+      await rpc(adminFor(tenant), 'send', { queue_name: rlsQueue, message: {} })
+      const rlsRead = { queue_name: rlsQueue, sleep_seconds: 0, n: 10 }
+      assert(
+        (await rpc(client, 'read', rlsRead)).length === 0,
+        `${tenant.id} editor read a queue with RLS on`
+      )
+      assert(
+        (await rpc(adminFor(tenant), 'read', rlsRead)).length === 1,
+        `${tenant.id} the RLS queue had no message to hide`
+      )
+
+      const viewer = await signIn(tenant, await createUser(tenant, { role: 'viewer' }))
+      for (const [role, caller] of [
+        ['viewer', viewer.client],
+        ['anon', clientFor(tenant)],
+      ]) {
+        const refused = await caller
+          .schema('queues')
+          .rpc('send', { queue_name: queue, message: {} })
+        assert(
+          refused.error?.code === '42501',
+          `${tenant.id} ${role} could send: ${refused.error?.code}`
+        )
+      }
+
+      for (const role of ['viewer', 'anon', 'authenticated']) {
+        assert(
+          refusedSql(
+            tenant,
+            `SET ROLE ${role}; SELECT * FROM queues.send('${queue}', '{}'::jsonb);`
+          ),
+          `${tenant.id} ${role} had database privileges to send to Queues`
+        )
+      }
+
+      const other = tenant === A ? B : A
+      const { response } = await responseJson(`${other.base}/rest/v1/rpc/send`, {
+        method: 'POST',
+        headers: {
+          apikey: other.anonKey,
+          authorization: `Bearer ${editors.get(tenant.id).session.access_token}`,
+          'content-profile': 'queues',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ queue_name: queue, message: {} }),
+      })
+      assert(
+        [401, 403].includes(response.status),
+        `${other.id} accepted a ${tenant.id} token (${response.status})`
+      )
+
+      const state = () =>
+        adminSql(
+          tenant,
+          `SELECT jobid, jobname, schedule, command FROM cron.job ORDER BY jobid;
+           SELECT msg_id, message FROM pgmq.q_${queue} ORDER BY msg_id;
+           SELECT msg_id, message FROM pgmq.a_${queue} ORDER BY msg_id;`
+        )
+      const before = state()
+      adminSql(tenant, 'GRANT USAGE ON SCHEMA pgmq TO anon;')
+      adminSql(tenant, setupSql)
+      assert(state() === before, `${tenant.id} repeating setup changed jobs or messages`)
+      assert(
+        adminSql(tenant, `SELECT has_schema_privilege('anon', 'pgmq', 'usage');`).trim() === 'f',
+        `${tenant.id} setup left anon with access to pgmq`
+      )
+    }
+    pass('Queues with the same name stay separate; only editor and service_role can use them')
+  } finally {
+    for (const tenant of [A, B]) {
+      for (const sql of [
+        `SELECT cron.unschedule('${job}');`,
+        `DROP TABLE IF EXISTS ${table};`,
+        `SELECT pgmq.drop_queue('${queue}');`,
+        `SELECT pgmq.drop_queue('${rlsQueue}');`,
+      ]) {
+        try {
+          adminSql(tenant, sql)
+        } catch {
+          console.warn(`WARN: ${tenant.id} cleanup failed: ${sql}`)
+        }
+      }
+    }
+  }
+}
+
 async function cleanup() {
   for (const tenant of [A, B]) {
     const ids = testUsers.filter((user) => user.tenant === tenant).map(({ id }) => `'${id}'`)
@@ -1471,13 +1678,15 @@ async function cleanup() {
 }
 
 try {
-  assert(['all', 'persistence', 'roles'].includes(phase), `Unknown phase: ${phase}`)
+  assert(['all', 'persistence', 'roles', 'queues'].includes(phase), `Unknown phase: ${phase}`)
   if (phase === 'roles') {
     await verifyOwnership()
     await verifyViewerAndEditor()
     await verifyViewerStorage()
   } else if (phase === 'persistence') {
     await verifyPersistence()
+  } else if (phase === 'queues') {
+    await verifyCronAndQueues()
   } else {
     await assertIdentityRows()
     await verifyProjectSignupAndAdminPaths()
@@ -1490,6 +1699,7 @@ try {
     await verifyOwnership()
     await verifyRealtime()
     await verifyStorageAndFunctions()
+    await verifyCronAndQueues()
     await verifyPersistence()
   }
 } catch (error) {

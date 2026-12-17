@@ -223,7 +223,7 @@ def tenant_services(project: dict[str, Any], shared_env: dict[str, str]) -> tupl
         "depends_on": {names["postgres"]: {"condition": "service_healthy"}},
         "env_file": [str(env_files["rest"])],
         "environment": {
-            "PGRST_DB_SCHEMAS": "public,graphql_public",
+            "PGRST_DB_SCHEMAS": "public,graphql_public,queues",
             "PGRST_DB_MAX_ROWS": "1000",
             "PGRST_DB_EXTRA_SEARCH_PATH": "public",
             "PGRST_DB_ANON_ROLE": "anon",
@@ -286,7 +286,7 @@ def tenant_services(project: dict[str, Any], shared_env: dict[str, str]) -> tupl
             "POSTGRES_PORT": 5432,
             "POSTGRES_HOST": names["postgres"],
             "POSTGRES_USER_READ_WRITE": "postgres",
-            "PGRST_DB_SCHEMAS": "public,graphql_public",
+            "PGRST_DB_SCHEMAS": "public,graphql_public,queues",
             "PGRST_DB_MAX_ROWS": "1000",
             "PGRST_DB_EXTRA_SEARCH_PATH": "public",
             "DEFAULT_ORGANIZATION_NAME": "Local projects",
