@@ -136,6 +136,8 @@ services:
       IMGPROXY_USE_ETAG: 'true'
       IMGPROXY_AUTO_WEBP: 'false'
       IMGPROXY_MAX_SRC_RESOLUTION: '16.8'
+      # INFO logs include presigned source URLs (X-Amz-Credential); keep warnings and errors only.
+      IMGPROXY_LOG_LEVEL: 'warn'
     healthcheck:
       test: ['CMD', 'imgproxy', 'health']
       interval: 5s

@@ -104,6 +104,18 @@ python3 scripts/functions.py verify-tokens --project poc-a --name hello --other-
 
 Each Project's JWT secret and anon key are read from its own private credentials, and they are used in memory only. `verify-tokens` sends three requests through the gateway and prints only the status code for each: a valid token (expected 2xx), a token signed by another Project (expected 401), and an expired token (expected 401). It exits non-zero if any expectation fails. Commands print names, versions, states, and short hashes, never tokens, keys, or secrets. The CLI needs the full stack running (`POC_STACK=full`) for publish, update, rollback, and `verify-tokens`.
 
+Non-secret settings for a function are stored per Project with `config`. They are separate from the Project's credentials and from other Projects:
+
+```sh
+python3 scripts/functions.py config set --project poc-a --key GREETING_LANG < ./greeting-lang.txt
+python3 scripts/functions.py config list --project poc-a
+python3 scripts/functions.py config unset --project poc-a --key GREETING_LANG
+```
+
+`config set` reads the value from stdin and never prints it; the output is only `Set KEY for PROJECT (value hidden)`. Passing the value on the command line would put it in the shell history, so prefer a file or an interactive pipe. Keys are uppercase letters, digits, and underscores, starting with a letter, up to 64 characters. Values are one line of at most 512 characters and cannot contain quotes, backslashes, dollar signs, or hash signs. Reserved runtime keys are rejected: `JWT_SECRET`, `SUPABASE_URL`, `SUPABASE_PUBLIC_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_DB_URL`, `VERIFY_JWT`, and `PROJECT_ID`. `config list` prints only key names.
+
+Values are stored in `.projects/function-config/<project>.json` (mode 600) and rendered to `.projects/runtime/<project>/functions-config.env`. Only that Project's functions container loads the file, and runtime keys win over it. Do not store passwords, tokens, or API keys here; they belong in the Project's private credentials. `config set` and `config unset` re-render Compose and recreate only that Project's functions container, and, when the project has an active function, probes it. Other Projects and their functions are not restarted.
+
 Automated tests use the standard library and a temporary catalog and do not touch Docker or the real catalog:
 
 ```sh

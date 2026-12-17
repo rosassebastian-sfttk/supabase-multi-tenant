@@ -23,7 +23,9 @@ static_resources:
                       '@type': type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
                       log_format:
                         text_format_source:
-                          inline_string: "%REQ(:AUTHORITY)% %REQ(:METHOD)% %REQ(:PATH)% %RESPONSE_CODE%\n"
+                          # The path is stored without its query by the Lua filter below, so
+                          # websocket apikey query params never reach the access log.
+                          inline_string: "%REQ(:AUTHORITY)% %REQ(:METHOD)% %DYNAMIC_METADATA(envoy.filters.http.lua:safe_path)% %RESPONSE_CODE%\n"
                 route_config:
                   name: project_host_routes
                   virtual_hosts:
@@ -192,6 +194,16 @@ static_resources:
                             status: 404
                     # GENERATED_PROJECT_VHOSTS
                 http_filters:
+                  - name: envoy.filters.http.lua
+                    typed_config:
+                      '@type': type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+                      default_source_code:
+                        inline_string: |
+                          function envoy_on_request(request_handle)
+                            local path = request_handle:headers():get(':path') or ''
+                            local safe = string.match(path, '^[^?]*')
+                            request_handle:streamInfo():dynamicMetadata():set('envoy.filters.http.lua', 'safe_path', safe)
+                          end
                   - name: envoy.filters.http.cors
                     typed_config:
                       '@type': type.googleapis.com/envoy.extensions.filters.http.cors.v3.Cors
