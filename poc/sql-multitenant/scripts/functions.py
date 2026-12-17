@@ -14,6 +14,9 @@ import argparse
 import os
 import shutil
 import sys
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 os.environ.setdefault("POC_STACK", "full")
@@ -32,9 +35,10 @@ from function_catalog import (  # noqa: E402
     validate_name,
     version_dir,
 )
+import project_registry as registry  # noqa: E402
 from project_compose import render  # noqa: E402
-from project_registry import operator_lock  # noqa: E402
-from common import compose, require_compose_success  # noqa: E402
+from project_registry import load_secret, operator_lock  # noqa: E402
+from common import compose, hs256_token, load_env, require_compose_success  # noqa: E402
 from projects import ProvisioningError  # noqa: E402
 
 
@@ -107,6 +111,59 @@ def probe_function(service: str, name: str) -> None:
     result = compose("exec", "-T", service, "deno", "eval", script, timeout=60)
     if result.returncode != 0:
         raise RuntimeError(f"Function {name} did not answer correctly in {service}")
+
+
+def probe_tokens(jwt_secret: str, other_jwt_secret: str) -> dict[str, str]:
+    """Build the three tokens used to test a function's JWT check: valid, from another project, and expired.
+
+    The tokens are returned to the caller only; they are never printed.
+    """
+    now = int(time.time())
+    return {
+        "valid": hs256_token(jwt_secret, {"role": "anon", "iat": now, "exp": now + 300}),
+        "other_project": hs256_token(other_jwt_secret, {"role": "anon", "iat": now, "exp": now + 300}),
+        "expired": hs256_token(jwt_secret, {"role": "anon", "iat": now - 600, "exp": now - 300}),
+    }
+
+
+def project_jwt_secret(project_id: str) -> str:
+    """Return a project's JWT secret. Values are used in memory only and never printed."""
+    base = {config["id"]: config for config in registry.base_tenant_configs()}
+    if project_id in base:
+        return load_env()[f"{base[project_id]['tenant_prefix']}_JWT_SECRET"]
+    project = registry.get_project(project_id)
+    if project is None:
+        raise ValueError(f"Unknown project {project_id}")
+    return load_secret(project)[f"{project['tenant_prefix']}_JWT_SECRET"]
+
+
+def http_status(url: str, token: str) -> int:
+    """Call a published function through the project's API gateway and return only the status code."""
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        return error.code
+    except urllib.error.URLError as error:
+        # Report the host and reason only; the request carries a token that must not be printed.
+        raise RuntimeError(f"Gateway unreachable at {url.split('/functions/')[0]}: {error.reason}") from None
+
+
+def verify_tokens(project_id: str, name: str, other_project_id: str) -> bool:
+    """Check the JWT gate of a served function: valid token passes, foreign and expired tokens are refused."""
+    validate_name(name)
+    port = load_env().get("API_GW_PORT", "18000")
+    url = f"http://{project_id}.localhost:{port}/functions/v1/{name}"
+    tokens = probe_tokens(project_jwt_secret(project_id), project_jwt_secret(other_project_id))
+    expected_ok = {"valid": lambda code: 200 <= code < 400}
+    passed = True
+    for kind in ("valid", "other_project", "expired"):
+        code = http_status(url, tokens[kind])
+        ok = expected_ok[kind](code) if kind in expected_ok else code == 401
+        passed = passed and ok
+        print(f"{kind}: HTTP {code} ({'ok' if ok else 'unexpected'})")
+    return passed
 
 
 def _activate(project_id: str, name: str, version: int) -> None:
@@ -223,6 +280,10 @@ def main() -> int:
     rollback_parser.add_argument("--name", required=True)
     list_parser = commands.add_parser("list")
     list_parser.add_argument("--project", required=True)
+    verify_parser = commands.add_parser("verify-tokens", help="Test valid, foreign, and expired JWTs against a function")
+    verify_parser.add_argument("--project", required=True)
+    verify_parser.add_argument("--name", required=True)
+    verify_parser.add_argument("--other-project", required=True)
     args = parser.parse_args()
     try:
         if args.command == "publish":
@@ -231,6 +292,9 @@ def main() -> int:
             update(args.project, args.name, args.source)
         elif args.command == "rollback":
             rollback(args.project, args.name)
+        elif args.command == "verify-tokens":
+            if not verify_tokens(args.project, args.name, args.other_project):
+                return 1
         else:
             list_functions(args.project)
     except (ValueError, ProvisioningError, RuntimeError) as error:

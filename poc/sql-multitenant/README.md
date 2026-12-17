@@ -88,6 +88,28 @@ The local SQL application identities are `project_a_user.poc-a` and `project_b_u
 
 Supavisor registration, Storage tenant registration, and Realtime tenant registration are currently performed by local Python scripts using their service admin APIs. Their admin ports are bound to loopback and must not be published or exposed through Envoy. Studio is also loopback-only in this local stack; this proof of concept does not implement the final internal-admin identity provider or a project control plane. Keep `service_role`, database admin, and service admin credentials in server-side/local-only contexts. They must never be put in a browser client or committed.
 
+### Edge Functions per project
+
+`scripts/functions.py` publishes, updates, and rolls back an Edge Function for one Project without editing Compose by hand. A and B and catalog projects use the same commands:
+
+```sh
+python3 scripts/functions.py publish --project poc-a --name hello --source ./my-hello
+python3 scripts/functions.py update --project poc-a --name hello --source ./my-hello-v2
+python3 scripts/functions.py rollback --project poc-a --name hello
+python3 scripts/functions.py list --project poc-a
+python3 scripts/functions.py verify-tokens --project poc-a --name hello --other-project poc-b
+```
+
+`--source` is a directory with an `index.ts` entrypoint. Each publish or update creates an immutable `vN` copy under `.projects/functions/<project>/<name>/`, and the active copy is what the project's functions container serves. The same function name in A and B keeps separate versions and separate responses. `update` that fails its probe restores the previously active version, so the working function stays served. `rollback` activates the previous version of that project and function only.
+
+Each Project's JWT secret and anon key are read from its own private credentials, and they are used in memory only. `verify-tokens` sends three requests through the gateway and prints only the status code for each: a valid token (expected 2xx), a token signed by another Project (expected 401), and an expired token (expected 401). It exits non-zero if any expectation fails. Commands print names, versions, states, and short hashes, never tokens, keys, or secrets. The CLI needs the full stack running (`POC_STACK=full`) for publish, update, rollback, and `verify-tokens`.
+
+Automated tests use the standard library and a temporary catalog and do not touch Docker or the real catalog:
+
+```sh
+python3 -m unittest discover -s scripts/tests -v
+```
+
 ## Start and verify
 
 Requirements: Docker Engine/Desktop with Compose v2, Python 3.10+, Node.js 20+, npm, and working loopback resolution for `*.localhost`. From this directory:

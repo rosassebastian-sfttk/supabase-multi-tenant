@@ -203,6 +203,60 @@ class FunctionsCliTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             cli.publish("poc-nope", "hello", self._source("x"))
 
+    # JWT probe tokens: valid, from another project, and expired.
+
+    def test_probe_tokens_have_expected_signature_and_expiry(self) -> None:
+        import base64
+        import hashlib
+        import hmac
+        import json
+        import time
+
+        def claims_and_check(token: str, secret: str) -> tuple[dict, bool]:
+            header, payload, signature = token.split(".")
+            signing_input = f"{header}.{payload}".encode()
+            expected = hmac.new(secret.encode(), signing_input, hashlib.sha256).digest()
+            padded = payload + "=" * (-len(payload) % 4)
+            claims = json.loads(base64.urlsafe_b64decode(padded))
+            encoded = base64.urlsafe_b64encode(expected).rstrip(b"=").decode()
+            return claims, hmac.compare_digest(encoded, signature)
+
+        tokens = cli.probe_tokens("secret-a", "secret-b")
+        now = int(time.time())
+
+        claims, signed_by_a = claims_and_check(tokens["valid"], "secret-a")
+        self.assertTrue(signed_by_a)
+        self.assertGreater(claims["exp"], now)
+
+        _, signed_by_a = claims_and_check(tokens["other_project"], "secret-a")
+        self.assertFalse(signed_by_a)
+        _, signed_by_b = claims_and_check(tokens["other_project"], "secret-b")
+        self.assertTrue(signed_by_b)
+
+        claims, signed_by_a = claims_and_check(tokens["expired"], "secret-a")
+        self.assertTrue(signed_by_a)
+        self.assertLess(claims["exp"], now)
+
+    def test_verify_tokens_prints_only_status_codes(self) -> None:
+        secrets = {"poc-a": "SECRET-A-VALUE", "poc-b": "SECRET-B-VALUE"}
+        statuses = iter([200, 401, 401])
+        seen_tokens: list[str] = []
+
+        def fake_status(url: str, token: str) -> int:
+            seen_tokens.append(token)
+            return next(statuses)
+
+        with mock.patch.object(cli, "project_jwt_secret", side_effect=lambda pid: secrets[pid]), mock.patch.object(
+            cli, "http_status", side_effect=fake_status
+        ), mock.patch.object(cli, "load_env", return_value={"API_GW_PORT": "18000"}):
+            output = self._run(cli.verify_tokens, "poc-a", "hello", "poc-b")
+
+        self.assertIn("valid: HTTP 200 (ok)", output)
+        self.assertIn("other_project: HTTP 401 (ok)", output)
+        self.assertIn("expired: HTTP 401 (ok)", output)
+        for value in [*secrets.values(), *seen_tokens]:
+            self.assertNotIn(value, output)
+
     # Output never contains secrets.
 
     def test_list_prints_only_metadata(self) -> None:
