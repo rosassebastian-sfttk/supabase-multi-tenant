@@ -6,7 +6,7 @@ This directory contains a reproducible Docker Compose environment for exercising
 
 Project A and project B each have a dedicated Supabase PostgreSQL container, GoTrue Auth, PostgREST, postgres-meta, Studio, and Edge Runtime. Envoy, Supavisor, Realtime, Storage API, imgproxy, and RustFS are shared. Storage metadata and Realtime tenant configuration use separate internal control databases; project files live in RustFS under Storage-managed tenant paths. Realtime tenant registration reads the same project catalog used for provisioning, and connects to each project's own PostgreSQL service. Newly provisioned catalog projects receive Realtime configuration automatically. The SQL database in each dedicated project container is named `postgres`.
 
-Authentication is independent for each Project. There is no central login or shared identity service. Each Project's GoTrue holds its own Users, passwords and signing keys, so Projects share no credentials and B refuses tokens issued by A. A User's Role is `viewer` or `editor`: GoTrue stores it on the User and puts it in the token's `role` claim, and each Project's database enforces it with its own `viewer` and `editor` Postgres roles.
+Application authentication is independent for each Project. Each Project's GoTrue holds its own Users, passwords and signing keys, so Projects share no credentials and B refuses tokens issued by A. The local Admin API has a separate administrator identity that cannot be authenticated by a Project JWT. A User's Role is `viewer` or `editor`: GoTrue stores it on the User and puts it in the token's `role` claim, and each Project's database enforces it with its own `viewer` and `editor` Postgres roles.
 
 Storage API and RustFS are shared services, while every database has its own Storage tenant registration and bucket metadata. Private object reads require bucket membership. A project `viewer` remains read-only even with an `admin` bucket membership. A project `editor` needs an `editor` or `admin` membership to write, and can replace or delete only objects they own. A bucket admin can manage objects and other members, but cannot change or remove their own membership. An operator assigns each bucket's first admin. Public object and image `GET`/`HEAD` routes and signed-object `GET` routes work without an API key. Envoy access logs omit request paths and query strings so signed tokens are not logged.
 
@@ -80,7 +80,115 @@ Project IDs use lowercase letters and numbers separated by single hyphens, up to
 
 The CLI creates project-specific PostgreSQL, Auth, REST, postgres-meta, Edge Runtime, and Studio services. It installs the same `viewer` and `editor` roles, owner-scoped record policies, Storage bucket-membership table and policies, and registers the project's Storage tenant. Supavisor, Storage, Realtime, Envoy, imgproxy, and RustFS remain shared, matching the current PoC architecture. Local `.projects/catalog.sqlite3`, credential files, generated service environment files, Compose configuration, and Envoy configuration are kept out of Git. The catalog and credential files use owner-only permissions; service environment files are also owner-only. `.env.dev` continues to hold shared and A/B settings and is not rewritten when adding a project. The CLI prints the public anon key and API/Studio URLs after success; service-role keys, JWT secrets, and database passwords remain in private local files.
 
-`./scripts/full-stack.sh up`, `ps`, and `verify` include catalog projects. `verify` checks each dynamic project's SQL credentials, Auth/REST boundaries, GraphQL, pgvector, same-topic Realtime isolation, Storage, Edge Function, Studio/meta routing, and database/Auth/Storage availability after a PostgreSQL restart. `down` removes this Compose stack's containers and network but retains its named volumes, catalog, and project credentials. Project deletion, suspension, credential rotation, and an authenticated admin API or portal are not implemented.
+`./scripts/full-stack.sh up`, `ps`, and `verify` include catalog projects. `verify` checks each dynamic project's SQL credentials, Auth/REST boundaries, GraphQL, pgvector, same-topic Realtime isolation, Storage, Edge Function, Studio/meta routing, and database/Auth/Storage availability after a PostgreSQL restart. `down` removes this Compose stack's containers and network but retains its named volumes, catalog, and project credentials. Project deletion, suspension, and credential rotation are not implemented.
+
+### Local administrator HTTP API
+
+The Admin API offers a local HTTP interface over the same SQLite project catalog, credential files, Compose/Envoy generators, and file lock used by `scripts/projects.py`. It listens on `127.0.0.1:18040` and is not published through Compose or Envoy. Configure the local administrator only after creating `.env.dev`:
+
+```sh
+./scripts/full-stack.sh env
+python3 -m venv .venv-admin
+.venv-admin/bin/python -m pip install -r requirements-admin.lock
+./scripts/admin-api.sh configure-admin
+ADMIN_API_ALLOWED_ORIGINS=http://127.0.0.1:5173 ./scripts/admin-api.sh serve
+```
+
+The setup command asks for a username and password without echoing the password. It stores an Argon2id hash in `.projects/admin.json`, with file mode `0600` and a private parent directory. The API refuses to start when the account file is missing or readable by other local users. To replace the account, run `./scripts/admin-api.sh configure-admin --force`. The default browser origin is explicitly `http://127.0.0.1:5173`. Set `ADMIN_API_ALLOWED_ORIGINS` to a comma-separated list of exact origins for a different UI address. Wildcard origins are rejected. `ADMIN_API_PORT` can select a different local port; the bind address remains loopback.
+
+With the full stack running, run the real HTTP integration check with `.venv-admin/bin/python scripts/verify_admin_api_e2e.py`. It starts a temporary API server, tests real A/B Auth user tokens, browser protections, concurrent HTTP and CLI requests, and recovery after an API restart. The HTTP-created project remains in the shared catalog because project deletion is outside this API. Set `ADMIN_API_E2E_PROJECT_ID`, `ADMIN_API_E2E_PROJECT_NAME`, and `ADMIN_API_E2E_REQUIRE_NEW=1` to require a new project for a full provisioning run. The test removes its temporary administrator and A/B test users.
+
+The API contract is committed at [`docs/admin-api.openapi.json`](docs/admin-api.openapi.json). Regenerate it after contract changes with `./scripts/admin-api.sh openapi --output docs/admin-api.openapi.json`. All responses use JSON. Error responses have the shape `{"error":{"code":"...","message":"..."}}`.
+
+| Method and path | Purpose |
+| --- | --- |
+| `POST /admin/v1/auth/login` | Validate the local account, set the HttpOnly session cookie, and return a CSRF token. |
+| `POST /admin/v1/auth/logout` | Revoke the current session. |
+| `GET /admin/v1/auth/me` | Restore the administrator identity and current CSRF token after a page reload. |
+| `GET /admin/v1/projects` | List base and catalog projects. |
+| `POST /admin/v1/projects` | Queue or resume project provisioning. The body accepts only `id` and `name`. |
+| `GET /admin/v1/projects/{id}` | Read state, completed provisioning steps, safe errors, and public project connection details. |
+
+Project states are `queued`, `provisioning`, `verifying`, `ready`, and `failed`. The progress object reports completed steps out of eight. Those steps cover dedicated services, project features, Supavisor registration, Storage registration and permissions, Realtime registration, gateway publication, and functional verification. A matching repeated request returns `202` while work remains and `200` after it is ready. A repeated ID with a different name returns `409`. A failed project can be resumed by repeating the same request. The API automatically queues incomplete API-created projects when it starts. It leaves failed projects for an explicit retry. Project reservations, credentials, completed steps, and creation operations are kept in SQLite and private files. A pending or interrupted operation is resumed when the API starts. A CLI request for an active API operation shares that reservation. Once the API operation is complete, the CLI returns the ready project without provisioning it again. Administrator sessions are held in memory, so restarting the API invalidates every session. Completed projects expose their API URL and public anon key. Administrative passwords, database credentials, service-role keys, signing secrets, and shared-service credentials are never returned.
+
+Use the browser Fetch API with `credentials: 'include'` so the browser sends the HttpOnly cookie. The page must send `X-Admin-Login: 1` on login and use the CSRF token from login or `/auth/me` in `X-Admin-CSRF` for logout and project creation. The browser sets `Origin` automatically; the API accepts only configured origins.
+
+Login accepts `{"username":"admin","password":"configured-local-password"}` and returns the session data below. The session cookie is sent separately as `Set-Cookie` and is inaccessible to JavaScript.
+
+```json
+{
+  "admin": { "username": "admin" },
+  "expires_at": "2026-12-16T20:00:00+00:00",
+  "csrf_token": "opaque-csrf-token"
+}
+```
+
+A project request accepts only `{"id":"poc-e","name":"Project E"}`. A `202 Accepted` response looks like this while provisioning continues.
+
+```json
+{
+  "id": "poc-e",
+  "name": "Project E",
+  "state": "provisioning",
+  "progress": {
+    "completed_steps": ["dedicated-services", "project-features"],
+    "total_steps": 8
+  },
+  "api_url": null,
+  "anon_key": null,
+  "error": null
+}
+```
+
+Once ready, the same representation contains `"state":"ready"`, the project's API URL, and its public anon key. A safe error response is `{"error":{"code":"project_name_conflict","message":"This project ID already uses a different name."}}`.
+
+```ts
+const api = 'http://127.0.0.1:18040'
+const login = await fetch(`${api}/admin/v1/auth/login`, {
+  method: 'POST',
+  credentials: 'include',
+  headers: { 'Content-Type': 'application/json', 'X-Admin-Login': '1' },
+  body: JSON.stringify({ username, password }),
+})
+if (!login.ok) throw new Error('Administrator login failed')
+let { csrf_token: csrfToken } = await login.json()
+
+const session = await fetch(`${api}/admin/v1/auth/me`, { credentials: 'include' })
+if (session.ok) ({ csrf_token: csrfToken } = await session.json())
+
+const created = await fetch(`${api}/admin/v1/projects`, {
+  method: 'POST',
+  credentials: 'include',
+  headers: { 'Content-Type': 'application/json', 'X-Admin-CSRF': csrfToken },
+  body: JSON.stringify({ id: 'poc-e', name: 'Project E' }),
+})
+if (created.status !== 202 && created.status !== 200) {
+  throw new Error('Project request failed')
+}
+let project = await created.json()
+while (project.state !== 'ready' && project.state !== 'failed') {
+  await new Promise((resolve) => setTimeout(resolve, 2000))
+  const status = await fetch(`${api}/admin/v1/projects/poc-e`, {
+    credentials: 'include',
+  })
+  if (!status.ok) throw new Error('Project status request failed')
+  project = await status.json()
+}
+if (project.state === 'failed') throw new Error(project.error ?? 'Provisioning failed')
+
+const logout = await fetch(`${api}/admin/v1/auth/logout`, {
+  method: 'POST',
+  credentials: 'include',
+  headers: { 'X-Admin-CSRF': csrfToken },
+})
+if (logout.status !== 204) throw new Error('Administrator logout failed')
+```
+
+Poll `GET /admin/v1/projects/poc-e` with `credentials: 'include'` until `state` is `ready` or `failed`. While the state is `queued`, `provisioning`, or `verifying`, the project is still being created. A failed project includes a safe error and can be retried with the same ID and name. A `401` means there is no valid session. A `403` means the browser origin or CSRF check failed. Other documented errors include `404` for an unknown project, `409` for an incompatible name, `422` for invalid project input or a required header, `429` for repeated login attempts, `500` for an unexpected server error, and `503` when the local catalog is unavailable. The API accepts only exact origins listed in `ADMIN_API_ALLOWED_ORIGINS`. Browser writes require `X-Admin-CSRF`; login requires `X-Admin-Login: 1`. Send `credentials: 'include'` on each browser request so the browser can attach the HttpOnly session cookie.
+
+To revoke a browser session, send `POST /admin/v1/auth/logout` with `credentials: 'include'`, the configured `Origin`, and the current `X-Admin-CSRF` token. A later request to `/admin/v1/auth/me` returns `401`. After a page reload, call `/auth/me` to obtain the current CSRF token. JavaScript cannot read the session cookie.
+
+This is a local PoC control plane. It uses one local administrator, stores revocable sessions in memory, and invalidates sessions after an API restart. Project creation operations and catalog state persist across API restarts. The listener remains bound to loopback. Use HTTPS, SSO, and a production session store before exposing a control plane beyond the local machine. Project-user login, role assignment, suspension, deletion, export, SSO, and cluster deployment are outside this API.
 
 ### Storage bucket membership
 
@@ -94,7 +202,7 @@ The trusted operator is responsible for assigning the first bucket admin. The te
 
 The local SQL application identities are `project_a_user.poc-a` and `project_b_user.poc-b`. Both connect to database `postgres` through Supavisor using the project-specific password in `.env.dev`. The session and transaction endpoints share the same tenant registry. Direct project PostgreSQL ports are not published.
 
-Supavisor registration, Storage tenant registration, and Realtime tenant registration are currently performed by local Python scripts using their service admin APIs. Their admin ports are bound to loopback and must not be published or exposed through Envoy. Studio is also loopback-only in this local stack; this proof of concept does not implement the final internal-admin identity provider or a project control plane. Keep `service_role`, database admin, and service admin credentials in server-side/local-only contexts. They must never be put in a browser client or committed.
+Supavisor registration, Storage tenant registration, and Realtime tenant registration are performed by local Python scripts using their service admin APIs. Their admin ports are bound to loopback and must not be published or exposed through Envoy. Studio is also loopback-only in this local stack. The Admin API uses a local administrator account and does not implement the final internal identity provider. Keep `service_role`, database admin, and service admin credentials in server-side/local-only contexts. They must never be put in a browser client or committed.
 
 ## Start and verify
 

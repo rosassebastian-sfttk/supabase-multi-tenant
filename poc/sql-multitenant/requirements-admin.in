@@ -1,0 +1,5 @@
+fastapi==0.168.1
+uvicorn[standard]==0.58.0
+argon2-cffi==25.1.0
+httpx==0.29.0
+pytest==9.2.0
