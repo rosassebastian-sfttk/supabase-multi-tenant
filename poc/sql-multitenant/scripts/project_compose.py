@@ -260,6 +260,7 @@ def tenant_services(project: dict[str, Any], shared_env: dict[str, str]) -> tupl
         "command": ["start", "--user-worker-request-idle-timeout", "150000", "--main-service", "/home/deno/functions/main"],
         "volumes": [
             volume(REPOSITORY_ROOT / "docker" / "volumes" / "functions" / "main", "/home/deno/functions/main"),
+            volume(PROJECT_DIR / "functions" / "tenant-probe", "/home/deno/functions/tenant-probe"),
             *[volume(source, target) for source, target in function_mounts().get(names["functions"], [])],
             f"functions-cache-{id_key}:/root/.cache/deno",
         ],
