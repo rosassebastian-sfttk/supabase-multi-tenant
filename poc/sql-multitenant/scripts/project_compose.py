@@ -470,6 +470,7 @@ def render() -> tuple[list[str], list[str]]:
     services["api-gw"] = {
         **services.get("api-gw", {}),
         "volumes": [volume(GENERATED_ENVOY, "/etc/envoy/envoy.yaml")],
+        "user": f"{os.getuid()}:{os.getgid()}",
     }
 
     compose_file = {
