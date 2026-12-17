@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -38,7 +39,7 @@ from function_catalog import (  # noqa: E402
 import project_registry as registry  # noqa: E402
 from project_compose import render  # noqa: E402
 from project_registry import load_secret, operator_lock  # noqa: E402
-from common import compose, hs256_token, load_env, require_compose_success  # noqa: E402
+from common import PROJECT_DIR, compose, compose_prefix, hs256_token, load_env, require_compose_success  # noqa: E402
 from projects import ProvisioningError  # noqa: E402
 
 
@@ -95,26 +96,38 @@ def restart_functions(project_id: str, name: str) -> None:
     service = functions_service(project_id)
     render()
     require_compose_success(compose("up", "-d", "--force-recreate", "--wait", service, timeout=240), f"Recreating {service}")
-    probe_function(service, name)
+    probe_function(project_id, name)
 
 
-def probe_function(service: str, name: str) -> None:
-    """Call the function from inside its container and fail on a server error.
+def probe_function(project_id: str, name: str) -> None:
+    """Call the function from inside its container with a valid project token and require a 2xx/3xx answer.
 
-    The probe sends no secret: a 401 from VERIFY_JWT still proves the function loaded, and only 5xx or a
-    missing answer counts as a failed activation. The status code is the only thing printed.
+    Without a valid token the router answers 401 before the function is loaded, so that proves nothing.
+    The token is sent over stdin and never printed; only the status code can appear in an error.
     """
+    service = functions_service(project_id)
+    now = int(time.time())
+    token = hs256_token(project_jwt_secret(project_id), {"role": "anon", "iat": now, "exp": now + 300})
     # The edge-runtime image has bash but no deno binary, so the probe speaks HTTP over bash's /dev/tcp.
     # `name` has already passed validate_name, so it is safe to interpolate.
     script = (
-        "exec 3<>/dev/tcp/127.0.0.1/9000; "
-        f"printf 'GET /{name} HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3; "
+        "read -r T; exec 3<>/dev/tcp/127.0.0.1/9000; "
+        f"printf 'GET /{name} HTTP/1.0\\r\\nHost: localhost\\r\\nAuthorization: Bearer %s\\r\\n\\r\\n' \"$T\" >&3; "
         "read -r line <&3; code=$(echo \"$line\" | cut -d' ' -f2); echo \"$code\"; "
-        "case \"$code\" in ''|5*) exit 1;; esac"
+        "case \"$code\" in 2*|3*) exit 0;; *) exit 1;; esac"
     )
-    result = compose("exec", "-T", service, "bash", "-c", script, timeout=60)
+    result = subprocess.run(
+        ["docker", "compose", *compose_prefix(), "exec", "-T", service, "bash", "-c", script],
+        input=token + "\n",
+        cwd=PROJECT_DIR,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    status = result.stdout.strip() or "no answer"
     if result.returncode != 0:
-        raise RuntimeError(f"Function {name} did not answer correctly in {service}")
+        raise RuntimeError(f"Function {name} did not answer 2xx in {service} (status: {status})")
 
 
 def probe_tokens(jwt_secret: str, other_jwt_secret: str) -> dict[str, str]:

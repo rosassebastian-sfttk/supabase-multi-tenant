@@ -86,19 +86,11 @@ class FunctionsCliTest(unittest.TestCase):
         )
         return folder
 
-    def _probe(self, service: str, name: str) -> None:
-        # Fail only the (name, version) pairs listed in fail_probe_for, looking up the active version of
-        # the project that owns this service.
-        for project_id in ("poc-a", "poc-b", "poc-new"):
-            try:
-                owned = catalog.functions_service(project_id)
-            except ValueError:
-                continue
-            if owned != service:
-                continue
-            item = catalog.active_version(project_id, name)
-            if item and (name, item["version"]) in self.stack.fail_probe_for:
-                raise RuntimeError(f"Function {name} did not answer correctly in {service}")
+    def _probe(self, project_id: str, name: str) -> None:
+        # Fail only the (name, version) pairs listed in fail_probe_for, for the active version of the project.
+        item = catalog.active_version(project_id, name)
+        if item and (name, item["version"]) in self.stack.fail_probe_for:
+            raise RuntimeError(f"Function {name} did not answer 2xx in {project_id} (status: 503)")
 
     def _active_version(self, project_id: str, name: str) -> int | None:
         item = catalog.active_version(project_id, name)
