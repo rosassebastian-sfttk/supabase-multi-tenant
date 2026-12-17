@@ -447,6 +447,10 @@ def render() -> tuple[list[str], list[str]]:
         tenant_services_config, tenant_volumes = tenant_services(project, shared_env)
         services.update(tenant_services_config)
         volumes.update(tenant_volumes)
+    # Base projects (poc-a, poc-b) are defined in compose.full.yaml, not here, so their served function mounts are added here.
+    for service, mounts in function_mounts().items():
+        if service not in services:
+            services[service] = {"volumes": [volume(source, target) for source, target in mounts]}
 
     active = [item for item in projects if item["state"] in {"verifying", "ready"}]
     if active:

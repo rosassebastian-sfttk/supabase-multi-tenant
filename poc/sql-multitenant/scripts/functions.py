@@ -104,11 +104,15 @@ def probe_function(service: str, name: str) -> None:
     The probe sends no secret: a 401 from VERIFY_JWT still proves the function loaded, and only 5xx or a
     missing answer counts as a failed activation. The status code is the only thing printed.
     """
+    # The edge-runtime image has bash but no deno binary, so the probe speaks HTTP over bash's /dev/tcp.
+    # `name` has already passed validate_name, so it is safe to interpolate.
     script = (
-        "const r = await fetch('http://127.0.0.1:9000/" + name + "');"
-        " console.log(r.status); if (r.status >= 500) Deno.exit(1);"
+        "exec 3<>/dev/tcp/127.0.0.1/9000; "
+        f"printf 'GET /{name} HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3; "
+        "read -r line <&3; code=$(echo \"$line\" | cut -d' ' -f2); echo \"$code\"; "
+        "case \"$code\" in ''|5*) exit 1;; esac"
     )
-    result = compose("exec", "-T", service, "deno", "eval", script, timeout=60)
+    result = compose("exec", "-T", service, "bash", "-c", script, timeout=60)
     if result.returncode != 0:
         raise RuntimeError(f"Function {name} did not answer correctly in {service}")
 
