@@ -6,6 +6,7 @@ import sqlite3
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import httpx
@@ -17,6 +18,7 @@ sys.path.insert(0, str(SCRIPTS))
 import admin_api
 import common
 import project_registry as registry
+import projects
 
 ORIGIN = "http://127.0.0.1:5173"
 
@@ -56,6 +58,7 @@ def api_environment(tmp_path, monkeypatch):
     monkeypatch.setattr(registry, "RUNTIME_DIR", state_dir / "runtime")
     monkeypatch.setattr(registry, "CATALOG", state_dir / "catalog.sqlite3")
     monkeypatch.setattr(registry, "LOCK_FILE", state_dir / "operator.lock")
+    monkeypatch.setattr(registry, "CATALOG_LOCK_FILE", state_dir / "catalog.lock")
     monkeypatch.setattr(common, "PROJECT_DIR", tmp_path)
     monkeypatch.setattr(common, "ENV_FILE", tmp_path / ".env.dev")
     (tmp_path / ".env.dev").write_text(
@@ -366,6 +369,95 @@ def test_queued_http_project_is_provisioned_by_worker(api_environment):
             await context.__aexit__(None, None, None)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("operation_state", "project_state"),
+    [("queued", "queued"), ("complete", "ready")],
+)
+def test_cli_reuses_an_active_or_completed_admin_operation(
+    api_environment, monkeypatch, capsys, operation_state, project_state
+):
+    project_id = "shared-admin-project"
+    operation = {
+        "project_id": project_id,
+        "name": "Shared Admin Project",
+        "state": operation_state,
+    }
+    project = {"id": project_id, "name": operation["name"], "state": project_state}
+    monkeypatch.setattr(projects, "get_admin_operation", lambda _id: operation)
+    monkeypatch.setattr(projects, "get_project", lambda _id: project)
+    monkeypatch.setattr(projects, "operator_lock", nullcontext)
+    monkeypatch.setattr(
+        projects,
+        "provision",
+        lambda *_args, **_kwargs: pytest.fail("CLI started a duplicate provision"),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "projects.py",
+            "create",
+            "--id",
+            project_id,
+            "--name",
+            operation["name"],
+        ],
+    )
+
+    assert projects.main() == 0
+    output = capsys.readouterr().out
+    if operation_state == "complete":
+        assert "already ready" in output
+    else:
+        assert "active Admin API provisioning operation" in output
+
+
+def test_cli_retry_completes_a_failed_admin_operation(api_environment, monkeypatch):
+    project_id = "failed-admin-project"
+    operation = {
+        "project_id": project_id,
+        "name": "Failed Admin Project",
+        "state": "failed",
+    }
+    project = {
+        "id": project_id,
+        "name": operation["name"],
+        "state": "failed",
+        "last_error": None,
+    }
+    updates = []
+    monkeypatch.setattr(projects, "get_admin_operation", lambda _id: operation)
+    monkeypatch.setattr(projects, "get_project", lambda _id: project)
+    monkeypatch.setattr(projects, "operator_lock", nullcontext)
+
+    def provision(_project_id, _name, *, creation_source):
+        assert creation_source == "api"
+        project.update(state="ready", last_error=None)
+        return 0
+
+    monkeypatch.setattr(projects, "provision", provision)
+    monkeypatch.setattr(
+        projects,
+        "update_admin_operation",
+        lambda _project_id, **changes: updates.append(changes),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "projects.py",
+            "create",
+            "--id",
+            project_id,
+            "--name",
+            operation["name"],
+        ],
+    )
+
+    assert projects.main() == 0
+    assert updates == [{"state": "complete", "last_error": None}]
 
 
 def test_login_failures_are_generic_and_rate_limited(api_environment, caplog):

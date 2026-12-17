@@ -96,7 +96,7 @@ ADMIN_API_ALLOWED_ORIGINS=http://127.0.0.1:5173 ./scripts/admin-api.sh serve
 
 The setup command asks for a username and password without echoing the password. It stores an Argon2id hash in `.projects/admin.json`, with file mode `0600` and a private parent directory. The API refuses to start when the account file is missing or readable by other local users. To replace the account, run `./scripts/admin-api.sh configure-admin --force`. The default browser origin is explicitly `http://127.0.0.1:5173`. Set `ADMIN_API_ALLOWED_ORIGINS` to a comma-separated list of exact origins for a different UI address. Wildcard origins are rejected. `ADMIN_API_PORT` can select a different local port; the bind address remains loopback.
 
-With the full stack running, run the real HTTP integration check with `.venv-admin/bin/python scripts/verify_admin_api_e2e.py`. It starts a temporary API server, tests real A/B Auth user tokens, and provisions a persistent `admin-api-e2e` project in the shared catalog. Set `ADMIN_API_E2E_PROJECT_ID` and `ADMIN_API_E2E_PROJECT_NAME` to select a different fixture. The test removes its temporary administrator and A/B test users. The project remains because project deletion is outside this API.
+With the full stack running, run the real HTTP integration check with `.venv-admin/bin/python scripts/verify_admin_api_e2e.py`. It starts a temporary API server, tests real A/B Auth user tokens, browser protections, concurrent HTTP and CLI requests, and recovery after an API restart. The HTTP-created project remains in the shared catalog because project deletion is outside this API. Set `ADMIN_API_E2E_PROJECT_ID`, `ADMIN_API_E2E_PROJECT_NAME`, and `ADMIN_API_E2E_REQUIRE_NEW=1` to require a new project for a full provisioning run. The test removes its temporary administrator and A/B test users.
 
 The API contract is committed at [`docs/admin-api.openapi.json`](docs/admin-api.openapi.json). Regenerate it after contract changes with `./scripts/admin-api.sh openapi --output docs/admin-api.openapi.json`. All responses use JSON. Error responses have the shape `{"error":{"code":"...","message":"..."}}`.
 
@@ -109,7 +109,7 @@ The API contract is committed at [`docs/admin-api.openapi.json`](docs/admin-api.
 | `POST /admin/v1/projects` | Queue or resume project provisioning. The body accepts only `id` and `name`. |
 | `GET /admin/v1/projects/{id}` | Read state, completed provisioning steps, safe errors, and public project connection details. |
 
-Project states are `queued`, `provisioning`, `verifying`, `ready`, and `failed`. The progress object reports completed steps out of seven. A matching repeated request returns `202` while work remains and `200` after it is ready. A repeated ID with a different name returns `409`. A failed project can be resumed by repeating the same request. The API automatically queues incomplete API-created projects when it starts. It leaves failed projects for an explicit retry. Completed projects expose their API URL and public anon key. Administrative passwords, database credentials, service-role keys, signing secrets, and shared-service credentials are never returned.
+Project states are `queued`, `provisioning`, `verifying`, `ready`, and `failed`. The progress object reports completed steps out of eight. Those steps cover dedicated services, project features, Supavisor registration, Storage registration and permissions, Realtime registration, gateway publication, and functional verification. A matching repeated request returns `202` while work remains and `200` after it is ready. A repeated ID with a different name returns `409`. A failed project can be resumed by repeating the same request. The API automatically queues incomplete API-created projects when it starts. It leaves failed projects for an explicit retry. Project reservations, credentials, completed steps, and creation operations are kept in SQLite and private files. A pending or interrupted operation is resumed when the API starts. A CLI request for an active API operation shares that reservation. Once the API operation is complete, the CLI returns the ready project without provisioning it again. Administrator sessions are held in memory, so restarting the API invalidates every session. Completed projects expose their API URL and public anon key. Administrative passwords, database credentials, service-role keys, signing secrets, and shared-service credentials are never returned.
 
 Use the browser Fetch API with `credentials: 'include'` so the browser sends the HttpOnly cookie. The page must send `X-Admin-Login: 1` on login and use the CSRF token from login or `/auth/me` in `X-Admin-CSRF` for logout and project creation. The browser sets `Origin` automatically; the API accepts only configured origins.
 
@@ -132,7 +132,7 @@ A project request accepts only `{"id":"poc-e","name":"Project E"}`. A `202 Accep
   "state": "provisioning",
   "progress": {
     "completed_steps": ["dedicated-services", "project-features"],
-    "total_steps": 7
+    "total_steps": 8
   },
   "api_url": null,
   "anon_key": null,
@@ -165,12 +165,30 @@ const created = await fetch(`${api}/admin/v1/projects`, {
 if (created.status !== 202 && created.status !== 200) {
   throw new Error('Project request failed')
 }
-const project = await created.json()
+let project = await created.json()
+while (project.state !== 'ready' && project.state !== 'failed') {
+  await new Promise((resolve) => setTimeout(resolve, 2000))
+  const status = await fetch(`${api}/admin/v1/projects/poc-e`, {
+    credentials: 'include',
+  })
+  if (!status.ok) throw new Error('Project status request failed')
+  project = await status.json()
+}
+if (project.state === 'failed') throw new Error(project.error ?? 'Provisioning failed')
+
+const logout = await fetch(`${api}/admin/v1/auth/logout`, {
+  method: 'POST',
+  credentials: 'include',
+  headers: { 'X-Admin-CSRF': csrfToken },
+})
+if (logout.status !== 204) throw new Error('Administrator logout failed')
 ```
 
-Poll `GET /admin/v1/projects/poc-e` with `credentials: 'include'` until `state` is `ready` or `failed`. A `401` means there is no valid session. A `403` means the browser origin or CSRF check failed. Other documented errors include `404` for an unknown project, `409` for an incompatible name, `422` for invalid project input or a required header, `429` for repeated login attempts, `500` for an unexpected server error, and `503` when the local catalog is unavailable.
+Poll `GET /admin/v1/projects/poc-e` with `credentials: 'include'` until `state` is `ready` or `failed`. While the state is `queued`, `provisioning`, or `verifying`, the project is still being created. A failed project includes a safe error and can be retried with the same ID and name. A `401` means there is no valid session. A `403` means the browser origin or CSRF check failed. Other documented errors include `404` for an unknown project, `409` for an incompatible name, `422` for invalid project input or a required header, `429` for repeated login attempts, `500` for an unexpected server error, and `503` when the local catalog is unavailable. The API accepts only exact origins listed in `ADMIN_API_ALLOWED_ORIGINS`. Browser writes require `X-Admin-CSRF`; login requires `X-Admin-Login: 1`. Send `credentials: 'include'` on each browser request so the browser can attach the HttpOnly session cookie.
 
-This is a local PoC control plane. It uses one local administrator, stores revocable sessions in memory, and invalidates sessions after an API restart. Use HTTPS, SSO, and a production session store before exposing a control plane beyond the local machine. Project-user login, role assignment, suspension, deletion, export, SSO, and cluster deployment are outside this API.
+To revoke a browser session, send `POST /admin/v1/auth/logout` with `credentials: 'include'`, the configured `Origin`, and the current `X-Admin-CSRF` token. A later request to `/admin/v1/auth/me` returns `401`. After a page reload, call `/auth/me` to obtain the current CSRF token. JavaScript cannot read the session cookie.
+
+This is a local PoC control plane. It uses one local administrator, stores revocable sessions in memory, and invalidates sessions after an API restart. Project creation operations and catalog state persist across API restarts. The listener remains bound to loopback. Use HTTPS, SSO, and a production session store before exposing a control plane beyond the local machine. Project-user login, role assignment, suspension, deletion, export, SSO, and cluster deployment are outside this API.
 
 ### Storage bucket membership
 

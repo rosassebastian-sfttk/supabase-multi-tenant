@@ -18,7 +18,7 @@ from collections import deque
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -111,7 +111,7 @@ def _valid_origin(origin: str) -> bool:
 
 
 def _utc_timestamp(timestamp: float) -> str:
-    return datetime.fromtimestamp(timestamp, timezone.utc).isoformat()
+    return datetime.fromtimestamp(timestamp, UTC).isoformat()
 
 
 def _admin_data(path: Path) -> dict[str, str]:
@@ -261,7 +261,7 @@ class ProvisioningWorker:
     def __init__(
         self,
         provisioner: Callable[[str, str], int] = lambda project_id, name: provision(
-            project_id, name, quiet=True
+            project_id, name, quiet=True, creation_source="api"
         ),
     ):
         self._provisioner = provisioner
@@ -415,7 +415,7 @@ class ProjectView(BaseModel):
                     "state": "provisioning",
                     "progress": {
                         "completed_steps": ["dedicated-services", "project-features"],
-                        "total_steps": 7,
+                        "total_steps": len(STEPS),
                     },
                     "api_url": None,
                     "anon_key": None,
@@ -577,7 +577,11 @@ def create_app(
 
     app = FastAPI(
         title="Multitenant Supabase Admin API",
-        description="Loopback-only API for local administrator sessions and Supabase project provisioning.",
+        description=(
+            "Loopback-only API for local administrator sessions and Supabase project provisioning. "
+            "Project creation operations persist in the local catalog. Administrator sessions "
+            "are held in memory and are revoked when the API restarts."
+        ),
         version="1.0.0",
         openapi_url="/openapi.json",
         docs_url="/docs",

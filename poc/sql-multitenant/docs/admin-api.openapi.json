@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Multitenant Supabase Admin API",
-    "description": "Loopback-only API for local administrator sessions and Supabase project provisioning.",
+    "description": "Loopback-only API for local administrator sessions and Supabase project provisioning. Project creation operations persist in the local catalog. Administrator sessions are held in memory and are revoked when the API restarts.",
     "version": "1.0.0"
   },
   "paths": {
@@ -681,7 +681,7 @@
                 "dedicated-services",
                 "project-features"
               ],
-              "total_steps": 7
+              "total_steps": 8
             },
             "state": "provisioning"
           }

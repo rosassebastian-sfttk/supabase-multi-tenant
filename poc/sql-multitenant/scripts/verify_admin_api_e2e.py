@@ -12,17 +12,20 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
 
 os.environ["POC_STACK"] = "full"
+import project_registry as registry
 from admin_api import write_admin_config
 from common import PROJECT_DIR, load_env
 from project_registry import get_admin_operation, get_project, list_projects
 
 PROJECT_ID = os.environ.get("ADMIN_API_E2E_PROJECT_ID", "admin-api-e2e")
 PROJECT_NAME = os.environ.get("ADMIN_API_E2E_PROJECT_NAME", "Admin API end-to-end")
+REQUIRE_NEW_PROJECT = os.environ.get("ADMIN_API_E2E_REQUIRE_NEW") == "1"
 ORIGIN = "http://127.0.0.1:5173"
 LOCAL_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -126,6 +129,39 @@ def wait_for_api(client: httpx.Client, process: subprocess.Popen) -> None:
     raise RuntimeError("The local Admin API did not start within 30 seconds")
 
 
+def start_api(process_env: dict[str, str], log_output) -> subprocess.Popen:
+    process = subprocess.Popen(
+        [str(PROJECT_DIR / "scripts" / "admin-api.sh"), "serve"],
+        cwd=PROJECT_DIR,
+        env=process_env,
+        stdout=log_output,
+        stderr=subprocess.STDOUT,
+    )
+    try:
+        with httpx.Client(
+            base_url=f"http://127.0.0.1:{process_env['ADMIN_API_PORT']}",
+            trust_env=False,
+            timeout=30,
+        ) as client:
+            wait_for_api(client, process)
+    except Exception:
+        process.kill()
+        process.wait(timeout=10)
+        raise
+    return process
+
+
+def stop_api(process: subprocess.Popen, *, timeout: float = 10) -> None:
+    if process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=10)
+
+
 def assert_no_private_values(
     value: str, env: dict[str, str], additional_private_values: list[str] | None = None
 ) -> None:
@@ -155,12 +191,13 @@ def assert_no_private_values(
 
 def main() -> int:
     env = load_env()
-    if PROJECT_ID in {project["id"] for project in list_projects()}:
-        existing = get_project(PROJECT_ID)
-        if existing and existing["name"] != PROJECT_NAME:
-            raise SystemExit(
-                f"Project ID {PROJECT_ID} already exists with another name"
-            )
+    existing = get_project(PROJECT_ID)
+    if REQUIRE_NEW_PROJECT and existing:
+        raise RuntimeError(
+            f"ADMIN_API_E2E_REQUIRE_NEW is set but {PROJECT_ID} already exists"
+        )
+    if existing and existing["name"] != PROJECT_NAME:
+        raise RuntimeError(f"Project ID {PROJECT_ID} already exists with another name")
 
     admin_file = PROJECT_DIR / ".projects" / "admin-api-e2e-admin.json"
     log_file = PROJECT_DIR / ".projects" / "admin-api-e2e.log"
@@ -181,15 +218,10 @@ def main() -> int:
     log_output = None
     responses: list[str] = []
     test_users: list[tuple[str, str, str]] = []
+    cli_process = None
     try:
         log_output = log_file.open("w", encoding="utf-8")
-        process = subprocess.Popen(
-            [str(PROJECT_DIR / "scripts" / "admin-api.sh"), "serve"],
-            cwd=PROJECT_DIR,
-            env=process_env,
-            stdout=log_output,
-            stderr=subprocess.STDOUT,
-        )
+        process = start_api(process_env, log_output)
         base = f"http://127.0.0.1:{port}"
         with httpx.Client(base_url=base, trust_env=False, timeout=30) as client:
             wait_for_api(client, process)
@@ -235,6 +267,10 @@ def main() -> int:
                     "The administrator session cookie has unsafe attributes"
                 )
             csrf_token = login.json()["csrf_token"]
+            session_cookie = client.cookies.get("admin_session")
+            if not session_cookie:
+                raise RuntimeError("The administrator session cookie is missing")
+            admin_private_values.append(session_cookie)
             pass_check(
                 "administrator login issues an HttpOnly, same-site cookie and CSRF token"
             )
@@ -309,33 +345,139 @@ def main() -> int:
 
             create_headers = {"Origin": ORIGIN, "X-Admin-CSRF": csrf_token}
             request_body = {"id": PROJECT_ID, "name": PROJECT_NAME}
-            created = client.post(
-                "/admin/v1/projects", json=request_body, headers=create_headers
-            )
-            responses.append(created.text)
-            if created.status_code not in (200, 202):
-                raise RuntimeError("Project creation was not accepted over HTTP")
-            operation = get_admin_operation(PROJECT_ID)
-            if not operation and created.status_code != 200:
-                raise RuntimeError("The HTTP creation request was not persisted")
-            repeated = client.post(
-                "/admin/v1/projects", json=request_body, headers=create_headers
-            )
-            responses.append(repeated.text)
-            if repeated.status_code not in (200, 202):
-                raise RuntimeError("Repeating the project request failed")
-            if created.json()["id"] != repeated.json()["id"]:
-                raise RuntimeError(
-                    "Repeated project requests returned different projects"
+            for invalid_id in ("invalid.project", "poc-a"):
+                invalid = client.post(
+                    "/admin/v1/projects",
+                    json={"id": invalid_id, "name": "Invalid Project"},
+                    headers=create_headers,
                 )
-            repeated_operation = get_admin_operation(PROJECT_ID)
-            if operation and (
-                not repeated_operation
-                or repeated_operation["created_at"] != operation["created_at"]
+                responses.append(invalid.text)
+                if invalid.status_code != 422:
+                    raise RuntimeError(
+                        f"The project endpoint accepted invalid or reserved ID {invalid_id}"
+                    )
+
+            with registry.operator_lock():
+
+                def create_concurrently() -> httpx.Response:
+                    with httpx.Client(
+                        base_url=base,
+                        trust_env=False,
+                        timeout=30,
+                        cookies={"admin_session": session_cookie},
+                    ) as concurrent_client:
+                        return concurrent_client.post(
+                            "/admin/v1/projects",
+                            json=request_body,
+                            headers=create_headers,
+                        )
+
+                with ThreadPoolExecutor(max_workers=6) as executor:
+                    concurrent_responses = list(
+                        executor.map(lambda _index: create_concurrently(), range(6))
+                    )
+                responses.extend(response.text for response in concurrent_responses)
+                if any(
+                    response.status_code != 202 for response in concurrent_responses
+                ):
+                    raise RuntimeError(
+                        "Concurrent HTTP creation did not return queued responses"
+                    )
+                if {response.json()["id"] for response in concurrent_responses} != {
+                    PROJECT_ID
+                }:
+                    raise RuntimeError(
+                        "Concurrent HTTP requests returned different projects"
+                    )
+                operation = get_admin_operation(PROJECT_ID)
+                if not operation or operation["state"] != "queued":
+                    raise RuntimeError(
+                        "Concurrent HTTP creation did not persist one queued operation"
+                    )
+                original_created_at = operation["created_at"]
+                if get_project(PROJECT_ID) is not None:
+                    raise RuntimeError(
+                        "The HTTP project was provisioned while the operator lock was held"
+                    )
+
+                cli_process = subprocess.Popen(
+                    [
+                        sys.executable,
+                        str(PROJECT_DIR / "scripts" / "projects.py"),
+                        "create",
+                        "--id",
+                        PROJECT_ID,
+                        "--name",
+                        PROJECT_NAME,
+                    ],
+                    cwd=PROJECT_DIR,
+                    env=process_env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+                time.sleep(0.25)
+                if cli_process.poll() is not None:
+                    raise RuntimeError(
+                        "The CLI did not wait for the shared operator lock"
+                    )
+
+                stop_api(process, timeout=1)
+                process = None
+                process = start_api(process_env, log_output)
+                stale_session = client.get("/admin/v1/auth/me")
+                responses.append(stale_session.text)
+                if stale_session.status_code != 401:
+                    raise RuntimeError(
+                        "An administrator cookie survived an API process restart"
+                    )
+                pass_check(
+                    "queued project operations survive an API restart while in-memory sessions are revoked"
+                )
+
+                restarted_login = client.post(
+                    "/admin/v1/auth/login",
+                    json={"username": "e2e-admin", "password": password},
+                    headers={"Origin": ORIGIN, "X-Admin-Login": "1"},
+                )
+                responses.append(restarted_login.text)
+                if restarted_login.status_code != 200:
+                    raise RuntimeError(
+                        "The administrator could not sign in after restart"
+                    )
+                csrf_token = restarted_login.json()["csrf_token"]
+                restarted_cookie = client.cookies.get("admin_session")
+                if not restarted_cookie or restarted_cookie == session_cookie:
+                    raise RuntimeError("The API restart did not issue a fresh session")
+                admin_private_values.append(restarted_cookie)
+                create_headers = {
+                    "Origin": ORIGIN,
+                    "X-Admin-CSRF": csrf_token,
+                }
+
+            cli_output, _ = cli_process.communicate(timeout=900)
+            if cli_process.returncode != 0:
+                raise RuntimeError("The concurrent CLI create request failed")
+            if (
+                "active Admin API provisioning operation" not in cli_output
+                and "already ready" not in cli_output
             ):
                 raise RuntimeError(
-                    "Repeating project creation duplicated its durable operation"
+                    "The CLI did not reuse the HTTP project's active or completed operation"
                 )
+            assert_no_private_values(cli_output, env, admin_private_values)
+            repeated_operation = get_admin_operation(PROJECT_ID)
+            if (
+                not repeated_operation
+                or repeated_operation["created_at"] != original_created_at
+            ):
+                raise RuntimeError(
+                    "Concurrent requests duplicated the durable project operation"
+                )
+            created = concurrent_responses[0]
+            pass_check(
+                "concurrent HTTP requests and CLI share one project reservation and operation"
+            )
 
             conflict = client.post(
                 "/admin/v1/projects",
@@ -362,12 +504,28 @@ def main() -> int:
                         "The project status endpoint failed while provisioning"
                     )
                 current = detail.json()
+            while (
+                current["state"] == "ready"
+                and time.monotonic() < deadline
+                and (operation := get_admin_operation(PROJECT_ID))
+                and operation["state"] != "complete"
+            ):
+                time.sleep(0.2)
             if current["state"] != "ready":
                 raise RuntimeError("The real Docker project did not reach ready state")
+            completed_operation = get_admin_operation(PROJECT_ID)
+            if not completed_operation or completed_operation["state"] != "complete":
+                raise RuntimeError(
+                    "The HTTP-created project's durable operation did not complete"
+                )
             project_record = get_project(PROJECT_ID)
             if not project_record:
                 raise RuntimeError(
                     "The HTTP-created project is missing from the shared catalog"
+                )
+            if project_record["creation_source"] != "api":
+                raise RuntimeError(
+                    "The HTTP-created project was claimed by the CLI instead of the API"
                 )
             secret_path = Path(project_record["secret_path"])
             original_credentials = secret_path.read_bytes()
@@ -434,13 +592,14 @@ def main() -> int:
                 print(
                     f"WARN: a temporary {project_id} test user may need local cleanup"
                 )
-        if process:
-            process.terminate()
+        if cli_process and cli_process.poll() is None:
             try:
-                process.wait(timeout=950)
+                cli_process.communicate(timeout=950)
             except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=10)
+                cli_process.kill()
+                cli_process.wait(timeout=10)
+        if process:
+            stop_api(process)
         if log_output:
             log_output.close()
         server_log = (

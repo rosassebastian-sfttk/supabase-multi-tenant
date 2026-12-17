@@ -8,8 +8,7 @@ import json
 import os
 import subprocess
 import sys
-from typing import Sequence
-
+from collections.abc import Sequence
 
 os.environ["POC_STACK"] = "full"
 
@@ -17,15 +16,16 @@ from common import PROJECT_DIR, compose_project_name, load_env, tenant_env
 from project_compose import render, validate_envoy
 from project_registry import (
     base_tenant_configs,
-    operator_lock,
     create_project,
+    get_admin_operation,
     get_project,
     list_projects,
     load_secret,
+    operator_lock,
     tenant_config,
+    update_admin_operation,
     update_project,
 )
-
 
 STATIC_TENANTS = tuple(
     {
@@ -102,7 +102,12 @@ def run_checked(
     output = result.stdout.strip()
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip().splitlines()
-        summary = redact(detail[-1])[:300] if detail else "command failed without diagnostic output"
+        safe_details = [redact(line.strip()) for line in detail[-3:] if line.strip()]
+        summary = (
+            " | ".join(safe_details)[:500]
+            if safe_details
+            else "command failed without diagnostic output"
+        )
         raise ProvisioningError(f"{action} failed: {summary}")
     if output and not quiet:
         print(redact(output))
@@ -193,20 +198,33 @@ def verify_project(project: dict[str, object], *, quiet: bool = False) -> None:
     )
 
 
-def provision(project_id: str, name: str, *, quiet: bool = False) -> int:
+def provision(
+    project_id: str,
+    name: str,
+    *,
+    quiet: bool = False,
+    creation_source: str = "cli",
+) -> int:
     if not (PROJECT_DIR / ".env.dev").is_file():
         raise ProvisioningError("Missing .env.dev; run scripts/full-stack.sh env first")
-    project, created = create_project(project_id, name)
+    project, created = create_project(project_id, name, creation_source=creation_source)
     if project["state"] != "ready":
         update_project(project_id, state="provisioning", last_error=None)
     elif created:
         raise ProvisioningError(f"Project {project_id} already exists")
 
     if not quiet:
-        print(f"Provisioning {project_id} ({'new project' if created else 'resume or verification'})")
+        print(
+            f"Provisioning {project_id} ({'new project' if created else 'resume or verification'})"
+        )
     try:
         render()
-        run_checked("local stack startup", ("./scripts/full-stack.sh", "up"), timeout=900, quiet=quiet)
+        run_checked(
+            "local stack startup",
+            ("./scripts/full-stack.sh", "up"),
+            timeout=900,
+            quiet=quiet,
+        )
         for step in ("dedicated-services", "project-features"):
             add_step(project_id, step)
 
@@ -242,7 +260,9 @@ def provision(project_id: str, name: str, *, quiet: bool = False) -> int:
         publish_gateway(project_id, quiet=quiet)
         project = get_project(project_id)
         if not project:
-            raise ProvisioningError(f"Project {project_id} disappeared from the catalog")
+            raise ProvisioningError(
+                f"Project {project_id} disappeared from the catalog"
+            )
         verify_project(project, quiet=quiet)
         run_checked(
             "project Storage membership checks",
@@ -253,18 +273,30 @@ def provision(project_id: str, name: str, *, quiet: bool = False) -> int:
         add_step(project_id, "functional-verification")
         update_project(project_id, state="ready", last_error=None)
         render()
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - surface safe CLI provisioning diagnostics
         safe_error = redact(str(error))[:500]
         update_project(project_id, state="failed", last_error=safe_error)
         try:
             render()
             validate_envoy()
-            compose("up", "-d", "--force-recreate", "--wait", "storage", "api-gw", timeout=240, quiet=quiet)
-        except Exception:
+            compose(
+                "up",
+                "-d",
+                "--force-recreate",
+                "--wait",
+                "storage",
+                "api-gw",
+                timeout=240,
+                quiet=quiet,
+            )
+        except Exception:  # noqa: BLE001, S110 - keep the original provisioning failure
             pass
         if not quiet:
             print(f"FAIL: {safe_error}", file=sys.stderr)
-            print(f"The catalog retained the completed steps. Retry with scripts/projects.py create --id {project_id} --name {json.dumps(name)}.", file=sys.stderr)
+            print(
+                f"The catalog retained the completed steps. Retry with scripts/projects.py create --id {project_id} --name {json.dumps(name)}.",
+                file=sys.stderr,
+            )
         return 1
 
     values = load_secret(project)
@@ -286,9 +318,23 @@ def display_list() -> None:
     env = load_env() if (PROJECT_DIR / ".env.dev").is_file() else {}
     rows: list[tuple[str, str, str, str]] = []
     for item in STATIC_TENANTS:
-        rows.append((item["id"], item["name"], "ready", f"http://{item['host']}:{env.get('API_GW_PORT', '18000')}"))
+        rows.append(
+            (
+                item["id"],
+                item["name"],
+                "ready",
+                f"http://{item['host']}:{env.get('API_GW_PORT', '18000')}",
+            )
+        )
     for project in list_projects():
-        rows.append((project["id"], project["name"], project["state"], f"http://{project['host']}:{env.get('API_GW_PORT', '18000')}"))
+        rows.append(
+            (
+                project["id"],
+                project["name"],
+                project["state"],
+                f"http://{project['host']}:{env.get('API_GW_PORT', '18000')}",
+            )
+        )
     print("ID\tNAME\tSTATE\tAPI URL")
     for row in rows:
         print("\t".join(row))
@@ -304,7 +350,9 @@ def display_status(project_id: str) -> int:
         print(f"Host: {static['host']}")
         print(f"API URL: http://{static['host']}:{env.get('API_GW_PORT', '18000')}")
         print(f"Studio URL: http://127.0.0.1:{env[static['studio_port_key']]}")
-        print("Dedicated services: postgres, auth, rest, postgres-meta, studio, edge runtime")
+        print(
+            "Dedicated services: postgres, auth, rest, postgres-meta, studio, edge runtime"
+        )
         print("Shared services: supavisor, storage, realtime, envoy, imgproxy, rustfs")
         return 0
 
@@ -319,7 +367,11 @@ def display_status(project_id: str) -> int:
     print(f"Host: {project['host']}")
     print(f"API URL: http://{project['host']}:{env.get('API_GW_PORT', '18000')}")
     print(f"Studio URL: http://127.0.0.1:{project['studio_port']}")
-    print("Resources: " + ", ".join(project["service_names"].values()) + ", Supavisor, Storage, Realtime, Envoy")
+    print(
+        "Resources: "
+        + ", ".join(project["service_names"].values())
+        + ", Supavisor, Storage, Realtime, Envoy"
+    )
     print(f"Secret reference: {project['secret_ref']}")
     print("Completed steps: " + (", ".join(project["completed_steps"]) or "none"))
     if project["last_error"]:
@@ -333,15 +385,20 @@ def verify_existing(project_id: str) -> int:
         print(f"Unknown project: {project_id}", file=sys.stderr)
         return 1
     if project["state"] != "ready":
-        print(f"Project {project_id} is {project['state']}. Use create to resume provisioning.", file=sys.stderr)
+        print(
+            f"Project {project_id} is {project['state']}. Use create to resume provisioning.",
+            file=sys.stderr,
+        )
         return 1
     with operator_lock():
         try:
-            run_checked("local stack startup", ("./scripts/full-stack.sh", "up"), timeout=900)
+            run_checked(
+                "local stack startup", ("./scripts/full-stack.sh", "up"), timeout=900
+            )
             verify_project(get_project(project_id) or project)
             print(f"PASS: {project_id} verification completed")
             return 0
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - report a safe CLI verification error
             message = redact(str(error))[:500]
             update_project(project_id, last_error=message)
             print(f"FAIL: {message}", file=sys.stderr)
@@ -355,9 +412,13 @@ def main() -> int:
     create_parser.add_argument("--id", required=True)
     create_parser.add_argument("--name", required=True)
     commands.add_parser("list", help="list projects known to this local stack")
-    status_parser = commands.add_parser("status", help="show one project's provisioning state")
+    status_parser = commands.add_parser(
+        "status", help="show one project's provisioning state"
+    )
     status_parser.add_argument("--id", required=True)
-    verify_parser = commands.add_parser("verify", help="run functional checks for a ready project")
+    verify_parser = commands.add_parser(
+        "verify", help="run functional checks for a ready project"
+    )
     verify_parser.add_argument("--id", required=True)
     args = parser.parse_args()
 
@@ -370,8 +431,43 @@ def main() -> int:
         if args.command == "verify":
             return verify_existing(args.id)
         with operator_lock():
+            operation = get_admin_operation(args.id)
+            if operation:
+                if operation["name"] != args.name.strip():
+                    print(
+                        f"FAIL: Project {args.id} has an Admin API request with a different name.",
+                        file=sys.stderr,
+                    )
+                    return 1
+                project = get_project(args.id)
+                if operation["state"] in {"queued", "processing"}:
+                    print(
+                        f"PASS: Project {args.id} has an active Admin API provisioning operation."
+                    )
+                    return 0
+                if (
+                    operation["state"] == "complete"
+                    and project
+                    and project["state"] == "ready"
+                ):
+                    print(f"PASS: Project {args.id} is already ready.")
+                    return 0
+                if operation:
+                    result = provision(args.id, args.name, creation_source="api")
+                    project = get_project(args.id)
+                    if result == 0 and project and project["state"] == "ready":
+                        update_admin_operation(
+                            args.id, state="complete", last_error=None
+                        )
+                    elif project and project["last_error"]:
+                        update_admin_operation(
+                            args.id,
+                            state="failed",
+                            last_error=project["last_error"],
+                        )
+                    return result
             return provision(args.id, args.name)
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - sanitize unexpected CLI boundary failures
         message = redact(str(error))
         print(f"FAIL: {message}", file=sys.stderr)
         return 1

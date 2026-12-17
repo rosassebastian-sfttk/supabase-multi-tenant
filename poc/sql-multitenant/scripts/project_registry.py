@@ -360,7 +360,9 @@ def validate_project_identity(project_id: str, name: str) -> None:
         raise ValueError(
             "Project IDs must be DNS labels using lowercase letters, numbers, and hyphens, up to 48 characters"
         )
-    if project_id in {tenant["id"] for tenant in base_tenant_configs()} or project_id in {"a", "b"}:
+    if project_id in {
+        tenant["id"] for tenant in base_tenant_configs()
+    } or project_id in {"a", "b"}:
         raise ValueError(
             f"Project ID {project_id} is reserved for the existing base project"
         )
