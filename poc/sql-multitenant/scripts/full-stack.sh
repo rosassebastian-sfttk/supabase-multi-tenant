@@ -5,36 +5,40 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PROJECT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 cd "$PROJECT_DIR"
 
-PROJECT_NAME=supabase-multitenant-dev
+case "${1:-help}" in
+  env|check|deps|help|--help|-h)
+    ;;
+  *)
+    if [ "${POC_PROJECT_LOCKED:-}" != "1" ]; then
+      exec python3 scripts/with_project_lock.py "$@"
+    fi
+    ;;
+esac
+
+PROJECT_NAME=${POC_COMPOSE_PROJECT_NAME:-supabase-multitenant-dev}
 ENV_FILE="$PROJECT_DIR/.env.dev"
 
-# Render it before every Compose call so a new tenant is picked up automatically.
-render() {
-  python3 scripts/render_stack.py
-}
-
 compose() {
-  render
+  POC_STACK=full python3 scripts/project_compose.py render
   docker compose \
     --project-name "$PROJECT_NAME" \
     --env-file "$ENV_FILE" \
     --file compose.yaml \
     --file compose.full.yaml \
-    --file compose.tenants.yaml \
+    --file .projects/compose.generated.json \
     "$@"
 }
 
-# Prints the per-tenant service names for a prefix (e.g. "auth" -> "auth-a auth-b auth-c").
-# The list comes from tenants.json, so no project is hard-coded here.
-tenant_services() {
-  python3 - "$1" <<'PY'
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path.cwd() / "scripts"))
-from common import load_tenants
-prefix = sys.argv[1]
-print(" ".join(f"{prefix}-{t['suffix'].lower()}" for t in load_tenants()))
-PY
+project_services() {
+  POC_STACK=full python3 scripts/project_compose.py services
+}
+
+project_ids() {
+  PYTHONPATH="$PROJECT_DIR/scripts" POC_STACK=full python3 -c 'from project_registry import list_projects; print(" ".join(project["id"] for project in list_projects()))'
+}
+
+project_postgres_services() {
+  PYTHONPATH="$PROJECT_DIR/scripts" POC_STACK=full python3 -c 'from project_registry import list_projects; print(" ".join(project["service_names"]["postgres"] for project in list_projects()))'
 }
 
 require_env() {
@@ -59,13 +63,13 @@ check_prerequisites() {
     echo "Node.js 20 or newer is required." >&2
     exit 1
   }
-  python3 - <<'PY'
+  PYTHONPATH="$PROJECT_DIR/scripts" python3 - <<'PY'
 import socket
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path.cwd() / "scripts"))
-from common import load_tenants
-for hostname in [f"{t['id']}.localhost" for t in load_tenants()]:
+from project_registry import list_projects
+
+hostnames = ["poc-a.localhost", "poc-b.localhost"]
+hostnames.extend(f"{project['id']}.localhost" for project in list_projects())
+for hostname in hostnames:
     addresses = {item[4][0] for item in socket.getaddrinfo(hostname, None)}
     if not addresses or any(not address.startswith(("127.", "::1")) for address in addresses):
         raise SystemExit(f"{hostname} must resolve only to loopback addresses; got {addresses}")
@@ -87,23 +91,33 @@ case "${1:-help}" in
   config)
     require_env
     compose config --quiet
+    POC_STACK=full python3 scripts/project_compose.py validate
     echo "PASS: full stack Compose configuration is valid"
     ;;
   up)
     require_env
     check_prerequisites
     compose config --quiet
-    compose up -d --wait metadata-db control-db $(tenant_services postgres) supavisor realtime rustfs imgproxy
+    dynamic_services=$(project_services)
+    compose up -d --wait metadata-db control-db postgres-a postgres-b supavisor realtime rustfs imgproxy
     POC_STACK=full python3 scripts/ensure_bucket.py
-    POC_STACK=full python3 scripts/render_envoy.py
-    compose up -d --wait $(tenant_services auth) $(tenant_services rest) storage $(tenant_services meta) $(tenant_services functions) $(tenant_services studio) api-gw test-client
+    compose up -d --wait auth-a auth-b rest-a rest-b storage meta-a meta-b functions-a functions-b studio-a studio-b test-client $dynamic_services
+    POC_STACK=full python3 scripts/prepare_projects.py
     POC_STACK=full python3 scripts/register_tenants.py --repeat
     POC_STACK=full python3 scripts/register_storage_tenants.py --repeat
-    POC_STACK=full python3 scripts/register_realtime_tenants.py --repeat
     POC_STACK=full python3 scripts/prepare_test_fixtures.py
-    POC_STACK=full python3 scripts/ensure_storage_access.py
-    echo "PASS: all project services are running"
-    python3 scripts/print_endpoints.py
+    POC_STACK=full python3 scripts/apply_storage_permissions.py
+    POC_STACK=full python3 scripts/register_realtime_tenants.py --repeat
+    POC_STACK=full python3 scripts/project_compose.py validate
+    compose up -d --wait --no-deps --force-recreate api-gw
+    api_port=$(sed -n 's/^API_GW_PORT=//p' "$ENV_FILE")
+    studio_a_port=$(sed -n 's/^STUDIO_A_PORT=//p' "$ENV_FILE")
+    studio_b_port=$(sed -n 's/^STUDIO_B_PORT=//p' "$ENV_FILE")
+    echo "PASS: Project A and B services are running"
+    echo "Project A API: http://poc-a.localhost:${api_port:-18000}"
+    echo "Project B API: http://poc-b.localhost:${api_port:-18000}"
+    echo "Studio A:      http://127.0.0.1:${studio_a_port:-18010}"
+    echo "Studio B:      http://127.0.0.1:${studio_b_port:-18020}"
     ;;
   verify)
     require_env
@@ -111,14 +125,44 @@ case "${1:-help}" in
     compose config --quiet
     POC_STACK=full python3 scripts/register_tenants.py --repeat
     POC_STACK=full python3 scripts/register_storage_tenants.py --repeat
-    POC_STACK=full python3 scripts/register_realtime_tenants.py --repeat
     POC_STACK=full python3 scripts/prepare_test_fixtures.py
-    POC_STACK=full python3 scripts/ensure_storage_access.py
+    POC_STACK=full python3 scripts/apply_storage_permissions.py
+    POC_STACK=full python3 scripts/register_realtime_tenants.py --repeat
+    POC_STACK=full python3 scripts/project_compose.py render
+    POC_STACK=full python3 scripts/project_compose.py validate
+    POC_STACK=full python3 scripts/verify_realtime.py --database-only
+    POC_STACK=full python3 scripts/prepare_projects.py
     POC_STACK=full python3 scripts/verify.py
     node scripts/verify_services.mjs --phase all
-    compose restart --timeout 30 $(tenant_services postgres)
-    compose up -d --wait $(tenant_services postgres)
+    POC_STACK=full node scripts/verify_storage_access.mjs --project-ids poc-a,poc-b
+    for project_id in poc-a poc-b; do
+      node scripts/verify_project.mjs --id "$project_id" --phase realtime
+    done
+    dynamic_project_ids=$(project_ids)
+    for project_id in $dynamic_project_ids; do
+      POC_STACK=full python3 scripts/verify_project_sql.py --id "$project_id"
+      studio_port=$(POC_STACK=full python3 scripts/project_compose.py studio-port "$project_id")
+      PROJECT_STUDIO_PORT="$studio_port" node scripts/verify_project.mjs --id "$project_id" --phase all
+      POC_STACK=full node scripts/verify_storage_access.mjs --project-ids "$project_id"
+    done
+    POC_STACK=full node scripts/verify_storage_persistence.mjs prepare
+    dynamic_postgres=$(project_postgres_services)
+    compose restart --timeout 30 postgres-a postgres-b $dynamic_postgres
+    compose up -d --wait postgres-a postgres-b $dynamic_postgres
+    POC_STACK=full python3 scripts/verify_realtime.py --wait-for-recovery --database-only
     node scripts/verify_services.mjs --phase persistence
+    for project_id in poc-a poc-b; do
+      node scripts/verify_project.mjs --id "$project_id" --phase realtime
+    done
+    for project_id in $dynamic_project_ids; do
+      studio_port=$(POC_STACK=full python3 scripts/project_compose.py studio-port "$project_id")
+      PROJECT_STUDIO_PORT="$studio_port" node scripts/verify_project.mjs --id "$project_id" --phase persistence
+      PROJECT_STUDIO_PORT="$studio_port" node scripts/verify_project.mjs --id "$project_id" --phase realtime
+    done
+    compose up -d --wait --force-recreate postgres-a postgres-b $dynamic_postgres rustfs
+    POC_STACK=full python3 scripts/register_storage_tenants.py --repeat
+    POC_STACK=full python3 scripts/apply_storage_permissions.py
+    POC_STACK=full node scripts/verify_storage_persistence.mjs verify
     echo "PASS: SQL, Auth, REST/RLS, GraphQL, pgvector, Storage/RustFS, Realtime, Edge Functions, and persistence checks passed"
     ;;
   ps)
@@ -136,7 +180,7 @@ case "${1:-help}" in
     ;;
   down)
     require_env
-    compose down --remove-orphans
+    compose down
     echo "Stopped and removed only the $PROJECT_NAME containers and network; named volumes were retained."
     ;;
   help|--help|-h)
