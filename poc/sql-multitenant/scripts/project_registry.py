@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import os
 import re
@@ -15,6 +14,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+from file_lock import LOCK_EX, LOCK_UN, flock
 from init_full_env import api_key
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
@@ -91,10 +91,10 @@ def operator_lock() -> Iterator[None]:
     ensure_layout()
     descriptor = os.open(LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        flock(descriptor, LOCK_EX)
         yield
     finally:
-        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        flock(descriptor, LOCK_UN)
         os.close(descriptor)
 
 
@@ -104,10 +104,10 @@ def catalog_lock() -> Iterator[None]:
     ensure_layout()
     descriptor = os.open(CATALOG_LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        flock(descriptor, LOCK_EX)
         yield
     finally:
-        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        flock(descriptor, LOCK_UN)
         os.close(descriptor)
 
 
