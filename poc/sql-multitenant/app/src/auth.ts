@@ -7,28 +7,24 @@ export interface AuthCredentials {
 }
 
 export async function signUp(project: ProjectConfig, credentials: AuthCredentials) {
-  const client = getClient(project)
-  return client.auth.signUp({
+  return getClient(project).auth.signUp({
     email: credentials.email,
     password: credentials.password,
   })
 }
 
 export async function signIn(project: ProjectConfig, credentials: AuthCredentials) {
-  const client = getClient(project)
-  return client.auth.signInWithPassword({
+  return getClient(project).auth.signInWithPassword({
     email: credentials.email,
     password: credentials.password,
   })
 }
 
 export async function signOut(project: ProjectConfig) {
-  const client = getClient(project)
-  return client.auth.signOut()
+  return getClient(project).auth.signOut()
 }
 
-export async function getSession(project: ProjectConfig) {
-  const client = getClient(project)
-  const { data, error } = await client.auth.getSession()
-  return { session: data.session, error }
+/** Gets a new access token now. A role change or a ban only applies after a refresh. */
+export async function refreshSession(project: ProjectConfig) {
+  return getClient(project).auth.refreshSession()
 }

@@ -13,7 +13,13 @@ import time
 
 os.environ["POC_STACK"] = "full"
 
-from common import PROJECT_DIR, compose_prefix, compose_project_name, load_env
+from common import (
+    PROJECT_DIR,
+    compose_prefix,
+    compose_project_name,
+    load_env,
+    shell_script_command,
+)
 from project_registry import CATALOG, list_projects, operator_lock
 
 
@@ -208,7 +214,7 @@ def run() -> int:
             environment["POC_STACK"] = "full"
             environment["POC_PROJECT_LOCKED"] = "1"
             result = subprocess.run(
-                ["./scripts/full-stack.sh", "up"],
+                shell_script_command("./scripts/full-stack.sh", "up"),
                 cwd=PROJECT_DIR,
                 env=environment,
                 capture_output=True,

@@ -6,17 +6,28 @@ export interface ProjectConfig {
   bucket: string
 }
 
-export interface StoredSession {
-  access_token: string
-  refresh_token: string
-  user: {
-    id: string
-    email?: string
-  }
+export interface TestUser {
+  key: string
+  email: string
+  projectRole: string
+  bucketRole: string
+  password: string
 }
 
-export interface AppState {
-  projects: ProjectConfig[]
-  selectedProjectId: string | null
-  errors: string[]
+export interface ProjectTestUsers {
+  id: string
+  label: string
+  bucket: string
+  users: TestUser[]
+}
+
+export type ProjectStatus = 'checking…' | 'signed in' | 'anonymous' | 'unreachable'
+
+export interface SessionInfo {
+  userId: string
+  email?: string
+  /** `role` claim of the access token (viewer, editor, ...). */
+  role: string
+  /** Access token expiry, in milliseconds since the epoch. */
+  expiresAt: number
 }

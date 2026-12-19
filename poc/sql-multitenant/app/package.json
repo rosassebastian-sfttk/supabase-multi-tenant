@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "config": "node scripts/generate-config.mjs"
+    "config": "node scripts/generate-config.mjs",
+    "verify": "node scripts/verify-app.mjs",
+    "test-users": "node scripts/ensure-test-users.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.119.2"
