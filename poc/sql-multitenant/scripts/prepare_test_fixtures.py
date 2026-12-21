@@ -6,8 +6,9 @@ from __future__ import annotations
 import os
 import sys
 import subprocess
+from contextlib import contextmanager
 
-from common import PROJECT_DIR, compose_prefix, load_env, require_compose_success
+from common import PROJECT_DIR, compose_prefix, load_env, require_compose_success, tenant_configs
 
 
 SQL = """
@@ -63,6 +64,52 @@ NOTIFY pgrst, 'reload schema';
 """
 
 
+REMOVE_FIXTURES_SQL = """
+DROP FUNCTION IF EXISTS public.nearest_vector_probe(text);
+DROP TABLE IF EXISTS public.tenant_probe, public.vector_probe;
+DO $$
+BEGIN
+  IF to_regclass('public.tenant_owned_records') IS NOT NULL THEN
+    IF EXISTS (SELECT 1 FROM public.tenant_owned_records) THEN
+      RAISE EXCEPTION 'public.tenant_owned_records holds rows that are not test data; left in place';
+    END IF;
+    DROP TABLE public.tenant_owned_records CASCADE;
+  END IF;
+END
+$$;
+NOTIFY pgrst, 'reload schema';
+"""
+
+GUARD_FIXTURES_SQL = """
+DO $$
+BEGIN
+  IF to_regclass('public.tenant_owned_records') IS NOT NULL THEN
+    IF EXISTS (SELECT 1 FROM public.tenant_owned_records) THEN
+      RAISE EXCEPTION 'public.tenant_owned_records already holds rows; refusing to install test fixtures';
+    END IF;
+  END IF;
+END
+$$;
+"""
+
+EMPTY_CHECK_SQL = """
+SELECT 'auth.users|' || count(*) FROM auth.users
+UNION ALL SELECT 'auth.identities|' || count(*) FROM auth.identities
+UNION ALL SELECT 'cron.job|' || count(*) FROM cron.job
+UNION ALL SELECT 'pgmq.meta|' || count(*) FROM pgmq.meta
+UNION ALL
+SELECT format('%I.%I|', n.nspname, c.relname)
+  || (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', n.nspname, c.relname), false, true, '')))[1]::text
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind IN ('r', 'p')
+  AND n.nspname NOT IN ('auth', 'storage', 'realtime', 'extensions', 'graphql', 'graphql_public', 'vault',
+                        'pgsodium', 'pgsodium_masks', 'net', 'pgbouncer', '_analytics', '_realtime',
+                        'supabase_functions', 'cron', 'pgmq', 'information_schema')
+  AND n.nspname NOT LIKE 'pg\\_%'
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e');
+"""
+
+
 def apply_sql(
     service: str,
     database: str,
@@ -100,7 +147,90 @@ def apply_sql(
     require_compose_success(result, f"applying {stage} in {service}")
 
 
+def install_fixtures(service: str, database: str, project_sql: str, variables=None, scope: str = "project") -> None:
+    apply_sql(service, database, project_sql, variables=variables, stage=f"{scope} schema fixture")
+    apply_sql(service, database, SQL, stage=f"{scope} owner RLS and Realtime publication")
+    # Users created before Projects had their own login must not keep write access.
+    apply_sql(
+        service,
+        database,
+        "UPDATE auth.users SET role = 'viewer' WHERE role = 'authenticated';",
+        user="supabase_admin",
+        stage=f"{scope} legacy Auth role backfill",
+    )
+
+
+def catalog_projects() -> list[dict]:
+    """Projects verification touches: every ready Catalog Project, plus any being provisioned."""
+    from project_registry import list_projects
+
+    return [p for p in list_projects() if p["state"] in ("ready", "provisioning")]
+
+
+def install_catalog_fixtures() -> None:
+    """Verification-only: give each Catalog Project the test data the checks read."""
+    from apply_realtime_permissions import apply_tenant
+
+    fixture_sql = (PROJECT_DIR / "init" / "project-test-fixtures.sql").read_text(encoding="utf-8")
+    configs = {config["id"]: config for config in tenant_configs()}
+    for project in catalog_projects():
+        apply_sql(project["service_names"]["postgres"], "postgres", GUARD_FIXTURES_SQL, stage=f"{project['id']} fixture guard")
+    for project in catalog_projects():
+        marker = "PROJECT_" + project["id"].replace("-", "_").upper() + "_ONLY"
+        install_fixtures(
+            project["service_names"]["postgres"],
+            "postgres",
+            fixture_sql,
+            variables={"project_id": project["id"], "marker": marker, "embedding": "[0,0,1]"},
+            scope=project["id"],
+        )
+        apply_tenant(configs[project["id"]])  # Realtime grants, policy and publication need the table
+        print(f"PASS: test-only GraphQL, pgvector, RLS, and Realtime fixtures installed for {project['id']}")
+
+
+def remove_catalog_fixtures() -> None:
+    """Undo install_catalog_fixtures; safe to repeat and to run after a failed check."""
+    errors = []
+    for project in catalog_projects():
+        try:
+            apply_sql(project["service_names"]["postgres"], "postgres", REMOVE_FIXTURES_SQL, stage=f"{project['id']} fixture removal")
+            print(f"PASS: test-only fixtures removed from {project['id']}")
+        except Exception as error:  # keep going so one broken Project does not leave the others dirty
+            errors.append(f"{project['id']}: {error}")
+    if errors:
+        raise RuntimeError("; ".join(errors))
+
+
+@contextmanager
+def catalog_fixtures():
+    """Install the fixtures for the block and remove them after it, also when it fails."""
+    try:
+        install_catalog_fixtures()
+        yield
+    finally:
+        try:
+            remove_catalog_fixtures()
+        except Exception as error:  # do not hide the failure that ended the block
+            print(f"FAIL: {error}", file=sys.stderr)
+
+
+def non_empty(service: str) -> list[str]:
+    """Return the "<source>|<count>" lines of a Project database that hold rows."""
+    command = ["docker", "compose", *compose_prefix(), "exec", "-T", service, "psql", "-U", "supabase_admin",
+               "-d", "postgres", "-X", "-At", "--set=ON_ERROR_STOP=1", "--file=-"]
+    result = subprocess.run(command, cwd=PROJECT_DIR, input=EMPTY_CHECK_SQL, capture_output=True, text=True, timeout=45)
+    require_compose_success(result, f"checking {service} is empty")
+    return [line for line in result.stdout.splitlines() if line and not line.endswith("|0")]
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["catalog-fixtures"]:
+        try:
+            {"install": install_catalog_fixtures, "remove": remove_catalog_fixtures}[sys.argv[2]]()
+            return 0
+        except Exception as error:
+            print(f"FAIL: {error}", file=sys.stderr)
+            return 1
     try:
         # Feed SQL directly to each tenant database. The admin role is available
         # only inside this local development stack.
@@ -112,25 +242,13 @@ def main() -> int:
         roles_sql = (PROJECT_DIR / "init" / "roles-viewer-editor.sql").read_text(encoding="utf-8")
         cron_queues_sql = (PROJECT_DIR / "init" / "project-cron-queues.sql").read_text(encoding="utf-8")
 
-        def install(
-            service: str,
-            database: str,
-            project_sql: str,
-            variables: dict[str, str] | None = None,
-            scope: str = "project",
-        ) -> None:
+        def setup(service: str, database: str, scope: str) -> None:
             apply_sql(service, database, roles_sql, stage=f"{scope} viewer/editor role setup")
             apply_sql(service, database, cron_queues_sql, stage=f"{scope} Cron and Queues permissions")
-            apply_sql(service, database, project_sql, variables=variables, stage=f"{scope} schema fixture")
-            apply_sql(service, database, SQL, stage=f"{scope} owner RLS and Realtime publication")
-            # Users created before Projects had their own login must not keep write access.
-            apply_sql(
-                service,
-                database,
-                "UPDATE auth.users SET role = 'viewer' WHERE role = 'authenticated';",
-                user="supabase_admin",
-                stage=f"{scope} legacy Auth role backfill",
-            )
+
+        def install(service: str, database: str, project_sql: str, variables=None, scope: str = "project") -> None:
+            setup(service, database, scope)
+            install_fixtures(service, database, project_sql, variables, scope)
 
         for service, database, suffix in tenants:
             project_sql = (PROJECT_DIR / "init" / f"full-stack-project-{suffix}.sql").read_text(encoding="utf-8")
@@ -139,17 +257,10 @@ def main() -> int:
         if os.environ.get("POC_STACK") == "full":
             from project_registry import list_projects
 
-            fixture_sql = (PROJECT_DIR / "init" / "project-test-fixtures.sql").read_text(encoding="utf-8")
+            # Catalog Projects start empty: only Roles and permissions, no test data.
             for project in list_projects():
-                marker = "PROJECT_" + project["id"].replace("-", "_").upper() + "_ONLY"
-                install(
-                    project["service_names"]["postgres"],
-                    "postgres",
-                    fixture_sql,
-                    variables={"project_id": project["id"], "marker": marker, "embedding": "[0,0,1]"},
-                    scope=project["id"],
-                )
-                print(f"PASS: test-only GraphQL, pgvector, RLS, and Realtime fixtures installed for {project['id']}")
+                setup(project["service_names"]["postgres"], "postgres", project["id"])
+                print(f"PASS: viewer/editor Roles and Cron/Queues permissions ready for {project['id']}")
         return 0
     except Exception as error:
         print(f"FAIL: {error}", file=sys.stderr)
