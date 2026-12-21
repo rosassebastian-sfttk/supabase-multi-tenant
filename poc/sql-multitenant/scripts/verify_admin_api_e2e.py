@@ -232,6 +232,8 @@ def main() -> int:
                 "/admin/v1/auth/me",
                 "/admin/v1/projects",
                 "/admin/v1/projects/{id}",
+                "/admin/v1/projects/{id}/health",
+                "/admin/v1/projects/{id}/logs",
             }
             if set(schema.json()["paths"]) != expected_paths:
                 raise RuntimeError("The running server OpenAPI contract is incomplete")
