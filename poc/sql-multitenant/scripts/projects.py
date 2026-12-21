@@ -14,6 +14,7 @@ os.environ["POC_STACK"] = "full"
 
 from common import PROJECT_DIR, compose_project_name, load_env, tenant_env
 from project_compose import render, validate_envoy
+from prepare_test_fixtures import catalog_fixtures
 from project_registry import (
     base_tenant_configs,
     create_project,
@@ -189,13 +190,14 @@ def verify_project(project: dict[str, object], *, quiet: bool = False) -> None:
         timeout=120,
         quiet=quiet,
     )
-    run_checked(
-        "project service checks",
-        ("node", "scripts/verify_project.mjs", "--id", project_id, "--phase", "all"),
-        env=env,
-        timeout=240,
-        quiet=quiet,
-    )
+    with catalog_fixtures():
+        run_checked(
+            "project service checks",
+            ("node", "scripts/verify_project.mjs", "--id", project_id, "--phase", "all"),
+            env=env,
+            timeout=240,
+            quiet=quiet,
+        )
 
 
 def provision(
