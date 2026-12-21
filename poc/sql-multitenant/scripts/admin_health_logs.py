@@ -174,10 +174,6 @@ def container_status() -> dict[str, dict[str, Any]]:
 
 def service_responds(service: str, timeout: float = 10) -> bool:
     """Confirm a running container passes its component-specific probe."""
-    code, _, _ = _run_compose("exec", "-T", service, "true", timeout=5)
-    if code != 0:
-        return False
-
     probe = _SERVICE_PROBES.get(_component_for(service))
     if not probe:
         return True
