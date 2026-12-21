@@ -37,6 +37,8 @@ os.environ["POC_STACK"] = "full"
 from common import load_env
 from projects import STEPS, config_prefix, provision, redact
 
+import admin_health_logs as health_logs
+
 LOGGER = logging.getLogger("admin-api")
 COOKIE_NAME = "admin_session"
 COOKIE_PATH = "/admin/v1"
@@ -466,6 +468,33 @@ class ErrorEnvelope(BaseModel):
         }
     )
     error: ApiError
+
+
+class ServiceHealth(BaseModel):
+    name: str
+    component: str
+    shared: bool
+    state: str
+    healthy: bool
+    responds: bool
+    status: str
+
+
+class ProjectHealth(BaseModel):
+    project_id: str
+    healthy: bool
+    services: list[ServiceHealth]
+
+
+class ProjectLogLine(BaseModel):
+    line: str
+
+
+class ProjectLogs(BaseModel):
+    project_id: str
+    service: str
+    shared: bool
+    lines: list[str]
 
 
 def _project_view(
@@ -941,6 +970,98 @@ def create_app(
                 error_override=None,
             )
         return _project_view(project)
+
+    @app.get(
+        "/admin/v1/projects/{id}/health",
+        response_model=ProjectHealth,
+        summary="Inspect the health of every service for a project",
+        responses={
+            401: {"model": ErrorEnvelope},
+            404: {"model": ErrorEnvelope},
+            422: {"model": ErrorEnvelope},
+            500: {"model": ErrorEnvelope},
+        },
+    )
+    async def get_project_health(
+        id: str,
+        _session: Annotated[AdminSession, Depends(authenticated)],
+    ):
+        base = next((project for project in BASE_PROJECTS if project["id"] == id), None)
+        if base:
+            return health_logs.project_health(id, is_base=True)
+        project = registry.get_project(id)
+        if not project:
+            raise ApiFailure(404, "project_not_found", "Project not found.")
+        return health_logs.project_health(id, is_base=False)
+
+    @app.get(
+        "/admin/v1/projects/{id}/logs",
+        response_model=ProjectLogs,
+        summary="Read recent logs for a project service",
+        responses={
+            400: {"model": ErrorEnvelope},
+            401: {"model": ErrorEnvelope},
+            404: {"model": ErrorEnvelope},
+            422: {"model": ErrorEnvelope},
+            500: {"model": ErrorEnvelope},
+        },
+    )
+    async def get_project_logs(
+        id: str,
+        service: str,
+        _session: Annotated[AdminSession, Depends(authenticated)],
+        limit: int = 100,
+        timeout: int = 30,
+    ):
+        base = next((project for project in BASE_PROJECTS if project["id"] == id), None)
+        project = registry.get_project(id)
+        if not base and not project:
+            raise ApiFailure(404, "project_not_found", "Project not found.")
+
+        if limit < 1 or limit > 1000:
+            raise ApiFailure(
+                422,
+                "invalid_limit",
+                "The log limit must be between 1 and 1000.",
+            )
+        if timeout < 1 or timeout > 120:
+            raise ApiFailure(
+                422,
+                "invalid_timeout",
+                "The log timeout must be between 1 and 120 seconds.",
+            )
+
+        valid_services = {
+            item["name"] for item in health_logs.project_services(id, is_base=base is not None)
+        }
+        if service not in valid_services:
+            raise ApiFailure(
+                404,
+                "service_not_found",
+                f"Service {service} is not part of project {id}.",
+            )
+
+        try:
+            result = health_logs.service_logs(
+                service,
+                project_id=id,
+                limit=limit,
+                timeout=timeout,
+            )
+        except Exception as error:  # noqa: BLE001 - surface safe diagnostics
+            LOGGER.error("Could not read logs for %s/%s", id, service)
+            raise ApiFailure(
+                500,
+                "logs_unavailable",
+                f"Could not read logs for {service}: {redact(str(error))[:200]}",
+            ) from None
+
+        return {
+            "project_id": id,
+            "service": result["service"],
+            "shared": result["shared"],
+            "lines": result["lines"],
+        }
 
     return app
 

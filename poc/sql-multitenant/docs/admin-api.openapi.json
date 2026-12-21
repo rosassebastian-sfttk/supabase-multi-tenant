@@ -453,6 +453,193 @@
           }
         }
       }
+    },
+    "/admin/v1/projects/{id}/health": {
+      "get": {
+        "summary": "Inspect the health of every service for a project",
+        "operationId": "get_project_health_admin_v1_projects__id__health_get",
+        "security": [
+          {
+            "AdminSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectHealth"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        }
+      }
+    },
+    "/admin/v1/projects/{id}/logs": {
+      "get": {
+        "summary": "Read recent logs for a project service",
+        "operationId": "get_project_logs_admin_v1_projects__id__logs_get",
+        "security": [
+          {
+            "AdminSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Id"
+            }
+          },
+          {
+            "name": "service",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Service"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "timeout",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 30,
+              "title": "Timeout"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectLogs"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -465,7 +652,9 @@
           }
         },
         "type": "object",
-        "required": ["username"],
+        "required": [
+          "username"
+        ],
         "title": "AdminIdentity"
       },
       "ApiError": {
@@ -480,7 +669,10 @@
           }
         },
         "type": "object",
-        "required": ["code", "message"],
+        "required": [
+          "code",
+          "message"
+        ],
         "title": "ApiError"
       },
       "CreateProjectInput": {
@@ -500,7 +692,10 @@
         },
         "additionalProperties": false,
         "type": "object",
-        "required": ["id", "name"],
+        "required": [
+          "id",
+          "name"
+        ],
         "title": "CreateProjectInput",
         "examples": [
           {
@@ -516,7 +711,9 @@
           }
         },
         "type": "object",
-        "required": ["error"],
+        "required": [
+          "error"
+        ],
         "title": "ErrorEnvelope",
         "examples": [
           {
@@ -544,7 +741,10 @@
         },
         "additionalProperties": false,
         "type": "object",
-        "required": ["username", "password"],
+        "required": [
+          "username",
+          "password"
+        ],
         "title": "LoginInput",
         "examples": [
           {
@@ -552,6 +752,32 @@
             "username": "admin"
           }
         ]
+      },
+      "ProjectHealth": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "healthy": {
+            "type": "boolean",
+            "title": "Healthy"
+          },
+          "services": {
+            "items": {
+              "$ref": "#/components/schemas/ServiceHealth"
+            },
+            "type": "array",
+            "title": "Services"
+          }
+        },
+        "type": "object",
+        "required": [
+          "project_id",
+          "healthy",
+          "services"
+        ],
+        "title": "ProjectHealth"
       },
       "ProjectList": {
         "properties": {
@@ -564,8 +790,41 @@
           }
         },
         "type": "object",
-        "required": ["projects"],
+        "required": [
+          "projects"
+        ],
         "title": "ProjectList"
+      },
+      "ProjectLogs": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "service": {
+            "type": "string",
+            "title": "Service"
+          },
+          "shared": {
+            "type": "boolean",
+            "title": "Shared"
+          },
+          "lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Lines"
+          }
+        },
+        "type": "object",
+        "required": [
+          "project_id",
+          "service",
+          "shared",
+          "lines"
+        ],
+        "title": "ProjectLogs"
       },
       "ProjectProgress": {
         "properties": {
@@ -582,7 +841,10 @@
           }
         },
         "type": "object",
-        "required": ["completed_steps", "total_steps"],
+        "required": [
+          "completed_steps",
+          "total_steps"
+        ],
         "title": "ProjectProgress"
       },
       "ProjectView": {
@@ -597,7 +859,13 @@
           },
           "state": {
             "type": "string",
-            "enum": ["queued", "provisioning", "verifying", "ready", "failed"],
+            "enum": [
+              "queued",
+              "provisioning",
+              "verifying",
+              "ready",
+              "failed"
+            ],
             "title": "State"
           },
           "progress": {
@@ -638,19 +906,73 @@
           }
         },
         "type": "object",
-        "required": ["id", "name", "state", "progress", "api_url", "anon_key", "error"],
+        "required": [
+          "id",
+          "name",
+          "state",
+          "progress",
+          "api_url",
+          "anon_key",
+          "error"
+        ],
         "title": "ProjectView",
         "examples": [
           {
             "id": "poc-e",
             "name": "Project E",
             "progress": {
-              "completed_steps": ["dedicated-services", "project-features"],
+              "completed_steps": [
+                "dedicated-services",
+                "project-features"
+              ],
               "total_steps": 8
             },
             "state": "provisioning"
           }
         ]
+      },
+      "ServiceHealth": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "component": {
+            "type": "string",
+            "title": "Component"
+          },
+          "shared": {
+            "type": "boolean",
+            "title": "Shared"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "healthy": {
+            "type": "boolean",
+            "title": "Healthy"
+          },
+          "responds": {
+            "type": "boolean",
+            "title": "Responds"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "component",
+          "shared",
+          "state",
+          "healthy",
+          "responds",
+          "status"
+        ],
+        "title": "ServiceHealth"
       },
       "SessionView": {
         "properties": {
@@ -667,7 +989,11 @@
           }
         },
         "type": "object",
-        "required": ["admin", "expires_at", "csrf_token"],
+        "required": [
+          "admin",
+          "expires_at",
+          "csrf_token"
+        ],
         "title": "SessionView"
       }
     },

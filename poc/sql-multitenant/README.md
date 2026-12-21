@@ -100,14 +100,20 @@ With the full stack running, run the real HTTP integration check with `.venv-adm
 
 The API contract is committed at [`docs/admin-api.openapi.json`](docs/admin-api.openapi.json). Regenerate it after contract changes with `./scripts/admin-api.sh openapi --output docs/admin-api.openapi.json`. All responses use JSON. Error responses have the shape `{"error":{"code":"...","message":"..."}}`.
 
-| Method and path               | Purpose                                                                                       |
-| ----------------------------- | --------------------------------------------------------------------------------------------- |
-| `POST /admin/v1/auth/login`   | Validate the local account, set the HttpOnly session cookie, and return a CSRF token.         |
-| `POST /admin/v1/auth/logout`  | Revoke the current session.                                                                   |
-| `GET /admin/v1/auth/me`       | Restore the administrator identity and current CSRF token after a page reload.                |
-| `GET /admin/v1/projects`      | List base and catalog projects.                                                               |
-| `POST /admin/v1/projects`     | Queue or resume project provisioning. The body accepts only `id` and `name`.                  |
-| `GET /admin/v1/projects/{id}` | Read state, completed provisioning steps, safe errors, and public project connection details. |
+| Method and path                    | Purpose                                                                                       |
+| ---------------------------------- | --------------------------------------------------------------------------------------------- |
+| `POST /admin/v1/auth/login`        | Validate the local account, set the HttpOnly session cookie, and return a CSRF token.         |
+| `POST /admin/v1/auth/logout`       | Revoke the current session.                                                                   |
+| `GET /admin/v1/auth/me`            | Restore the administrator identity and current CSRF token after a page reload.                |
+| `GET /admin/v1/projects`           | List base and catalog projects.                                                               |
+| `POST /admin/v1/projects`          | Queue or resume project provisioning. The body accepts only `id` and `name`.                  |
+| `GET /admin/v1/projects/{id}`      | Read state, completed provisioning steps, safe errors, and public project connection details. |
+| `GET /admin/v1/projects/{id}/health` | Inspect the running state and real responsiveness of every dedicated and shared service.     |
+| `GET /admin/v1/projects/{id}/logs`   | Read recent logs for a project service, with limits, timeouts, and secret redaction.         |
+
+The health endpoint walks every service that belongs to the project. Dedicated services such as `postgres-{id}`, `auth-{id}`, `rest-{id}`, `meta-{id}`, `functions-{id}`, and `studio-{id}` are checked per project. Shared services (`supavisor`, `realtime`, `storage`, `imgproxy`, `rustfs`, `api-gw`, `metadata-db`, and `control-db`) are reported for every project but flagged with `"shared": true`, so a failure in a shared component is visible for all projects while a dedicated failure is isolated to one project. Each running container is probed with the same command used by its Compose health check, so `healthy` means the container is running and actually responding. Base projects (`poc-a`, `poc-b`) and every catalog project created through the CLI or API are included.
+
+The logs endpoint requires a `service` query parameter and accepts `limit` (1-1000, default 100) and `timeout` (1-120 seconds, default 30). For dedicated services it returns that container's recent logs. For shared services it returns the shared container's logs and keeps the `"shared": true` flag; when the shared service's output contains the project ID or host, only matching lines are returned. Passwords, tokens, cookies, database URLs, API keys, and project secrets are redacted from log lines before the response is sent. Both endpoints require an administrator session cookie and reject project JWTs.
 
 Project states are `queued`, `provisioning`, `verifying`, `ready`, and `failed`. The progress object reports completed steps out of eight. Those steps cover dedicated services, project features, Supavisor registration, Storage registration and permissions, Realtime registration, gateway publication, and functional verification. A matching repeated request returns `202` while work remains and `200` after it is ready. A repeated ID with a different name returns `409`. A failed project can be resumed by repeating the same request. The API automatically queues incomplete API-created projects when it starts. It leaves failed projects for an explicit retry. Project reservations, credentials, completed steps, and creation operations are kept in SQLite and private files. A pending or interrupted operation is resumed when the API starts. A CLI request for an active API operation shares that reservation. Once the API operation is complete, the CLI returns the ready project without provisioning it again. Administrator sessions are held in memory, so restarting the API invalidates every session. Completed projects expose their API URL and public anon key. Administrative passwords, database credentials, service-role keys, signing secrets, and shared-service credentials are never returned.
 
