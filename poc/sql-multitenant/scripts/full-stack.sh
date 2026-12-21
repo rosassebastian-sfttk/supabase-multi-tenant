@@ -183,6 +183,22 @@ case "${1:-help}" in
     POC_STACK=full node scripts/verify_storage_persistence.mjs verify
     echo "PASS: SQL, Auth, REST/RLS, GraphQL, pgvector, Storage/RustFS, Realtime, Edge Functions, and persistence checks passed"
     ;;
+  verify-quiet)
+    require_env
+    check_prerequisites
+    mkdir -p .projects
+    LOG_FILE="$PROJECT_DIR/.projects/verify.log"
+    echo "Running quiet verification; full output is being saved to $LOG_FILE"
+    "$0" verify > "$LOG_FILE" 2>&1
+    status=$?
+    grep -E '^(PASS|FAIL):' "$LOG_FILE" || true
+    if [ "$status" -eq 0 ]; then
+      echo "PASS: all verification checks passed (full log: $LOG_FILE)"
+    else
+      echo "FAIL: verification failed with status $status (full log: $LOG_FILE)" >&2
+    fi
+    exit "$status"
+    ;;
   ps)
     require_env
     compose ps
@@ -211,6 +227,7 @@ Usage: scripts/full-stack.sh <command>
   config   Validate the Compose configuration
   up       Start the isolated stack and register its Supavisor, Storage, and Realtime tenants
   verify   Run real A/B service, isolation, SQL, restart, and persistence checks
+  verify-quiet  Same as verify, but only show PASS/FAIL lines and save full output to .projects/verify.log
   ps       Show only this stack's containers
   logs     Show logs, optionally filtered by service name
   stop     Stop this stack while keeping its containers and volumes
