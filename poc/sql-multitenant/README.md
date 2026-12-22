@@ -216,6 +216,48 @@ The local SQL application identities are `project_a_user.poc-a` and `project_b_u
 
 Supavisor registration, Storage tenant registration, and Realtime tenant registration are performed by local Python scripts using their service admin APIs. Their admin ports are bound to loopback and must not be published or exposed through Envoy. Studio is also loopback-only in this local stack. The Admin API uses a local administrator account and does not implement the final internal identity provider. Keep `service_role`, database admin, and service admin credentials in server-side/local-only contexts. They must never be put in a browser client or committed.
 
+### Edge Functions per project
+
+With the full stack running, use `scripts/functions.py` from this directory to publish, update, and roll back a function for one project. Built-in and provisioned projects use the same commands.
+
+```sh
+python3 scripts/functions.py publish --project poc-a --name hello --source ./my-hello
+python3 scripts/functions.py update --project poc-a --name hello --source ./my-hello-v2
+python3 scripts/functions.py rollback --project poc-a --name hello
+python3 scripts/functions.py list --project poc-a
+python3 scripts/functions.py verify-tokens --project poc-a --name hello --other-project poc-b
+```
+
+The source directory must contain `index.ts`. Each version is stored separately under `.projects/functions/<project>/<name>/`. A failed activation restores the previous version and recreates only the selected project's Functions container. A failed copy can be retried safely. If restoration itself fails, the command reports the failure and the operator must check the selected container before retrying.
+
+The default probe sends GET with an anon JWT to the actual runtime and requires a 2xx response. Configure a different request when publishing or updating. Probe settings are saved with the version and restored on rollback.
+
+```sh
+python3 scripts/functions.py publish --project poc-a --name submit --source ./submit \
+  --probe-method POST --probe-auth authenticated --probe-body-file ./probe.json
+```
+
+Supported identities are `anon`, `authenticated`, and `service_role`. The authenticated probe uses a signed test identity with a fixed subject. Functions requiring a specific real user or additional claims need a compatible test endpoint. The optional body is stored in the catalog and must contain no secrets. Use an idempotent probe request because publication and configuration changes invoke it repeatedly. `verify-tokens` sends the destination project's API key with valid, foreign, and expired JWTs and reports status codes only.
+
+Use `config` for non-secret settings and `secrets` for sensitive values. Both are scoped to one project.
+
+```sh
+python3 scripts/functions.py config set --project poc-a --key GREETING_LANG < ./greeting-lang.txt
+python3 scripts/functions.py config list --project poc-a
+python3 scripts/functions.py config unset --project poc-a --key GREETING_LANG
+python3 scripts/functions.py secrets set --project poc-a --key EXTERNAL_API_TOKEN < /secure/path/token
+python3 scripts/functions.py secrets list --project poc-a
+python3 scripts/functions.py secrets unset --project poc-a --key EXTERNAL_API_TOKEN
+```
+
+Values are read from stdin. Avoid shell arguments, history, and files in the repository for secret values. The secret store is a private mode-600 file under `.projects/function-secrets/`, mounted read-only only in the selected runtime. Functions read values with `Deno.env.get('EXTERNAL_API_TOKEN')`. Lists show names only. Protect the local state directory and Docker access. Function code has access to its project's secrets and must never return or log them.
+
+Keys must be uppercase identifiers up to 64 characters. Runtime keys and the `SUPABASE_`, `DENO_`, `EDGE_`, and `JWT_` prefixes are reserved. A key cannot be both a secret and a configuration value. Non-secret values are one line up to 512 characters without quotes, backslashes, dollar signs, or hash signs. Secret values may contain multiple lines and are limited to 32768 bytes.
+
+Settings changes recreate the selected Functions container and probe every active function. If a probe fails, the previous settings are restored and the container is recreated again. A recovery failure is reported explicitly.
+
+Run the regression tests with `python3 -m unittest discover -s scripts/tests -v`. These tests use a temporary catalog and mocked Docker. For deployment acceptance, also exercise the CLI against a running stack with separate projects, including a provisioned project, and verify responses through the gateway. Check the selected runtime logs for secret leakage without printing secret values.
+
 ## Start and verify
 
 Requirements: Docker Engine/Desktop with Compose v2, Python 3.10+, Node.js 20+, npm, and working loopback resolution for `*.localhost`. From this directory:

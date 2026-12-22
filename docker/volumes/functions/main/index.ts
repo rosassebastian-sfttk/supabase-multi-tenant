@@ -372,7 +372,32 @@ Deno.serve({ onError }, async (req: Request) => {
   // SUPABASE_FUNCTION_SLUG is listed after the container env snapshot so
   // nothing in it can shadow the value, and it is per-request because only this
   // worker knows which function the request resolved to.
-  const envVarsObj = { ...Deno.env.toObject(), SUPABASE_FUNCTION_SLUG: service_name }
+  const runtimeEnv = Deno.env.toObject()
+  let secrets: Record<string, string> = {}
+  try {
+    const parsed: unknown = JSON.parse(await Deno.readTextFile('/home/deno/function-secrets.json'))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error()
+    for (const [key, value] of Object.entries(parsed)) {
+      if (
+        !/^[A-Z][A-Z0-9_]{0,63}$/.test(key) ||
+        /^(SUPABASE_|DENO_|EDGE_|JWT_|LD_|DYLD_)/.test(key) ||
+        key in runtimeEnv ||
+        typeof value !== 'string'
+      ) {
+        throw new Error()
+      }
+      secrets[key] = value
+    }
+  } catch (error) {
+    if (!(error instanceof Deno.errors.NotFound)) {
+      return getFunctionErrorResponse({
+        code: RequestErrors.BootError,
+        message: 'Invalid function secret configuration',
+        status: 503,
+      })
+    }
+  }
+  const envVarsObj = { ...runtimeEnv, ...secrets, SUPABASE_FUNCTION_SLUG: service_name }
   const envVars = Object.keys(envVarsObj).map((k) => [k, envVarsObj[k]])
 
   const callWorker = async (req: Request, retriesLeft = MAX_WORKER_RETRIES): Promise<Response> => {
@@ -406,7 +431,9 @@ Deno.serve({ onError }, async (req: Request) => {
         return await callWorker(retryReq, retriesLeft - 1)
       }
 
-      console.error(e)
+      // Worker errors can contain values read from the function environment.
+      if (Object.keys(secrets).length) console.error('Function worker failed')
+      else console.error(e)
       return getFunctionErrorResponse(resolveRuntimeError(e))
     }
   }

@@ -14,6 +14,9 @@ from pathlib import Path
 from typing import Any
 
 from common import compose_project_name
+from function_catalog import base_functions_services, function_mounts
+from function_config import write_env as write_function_config_env
+import function_secrets
 from project_registry import PROJECT_DIR, RUNTIME_DIR, ensure_layout, get_project, list_projects, load_secret, tenant_config
 
 
@@ -130,6 +133,11 @@ def service_env_files(project: dict[str, Any]) -> dict[str, Path]:
         write_env_file(path, content)
         rendered[component] = path
     return rendered
+
+
+def secret_mount(project_id: str) -> list[dict[str, Any]]:
+    path = function_secrets.path(project_id)
+    return [volume(path, "/home/deno/function-secrets.json")] if path.is_file() else []
 
 
 def tenant_services(project: dict[str, Any], shared_env: dict[str, str]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -262,10 +270,13 @@ def tenant_services(project: dict[str, Any], shared_env: dict[str, str]) -> tupl
         "volumes": [
             volume(REPOSITORY_ROOT / "docker" / "volumes" / "functions" / "main", "/home/deno/functions/main"),
             volume(PROJECT_DIR / "functions" / "tenant-probe", "/home/deno/functions/tenant-probe"),
+            *[volume(source, target) for source, target in function_mounts().get(names["functions"], [])],
+            *secret_mount(config["id"]),
             f"functions-cache-{id_key}:/root/.cache/deno",
         ],
         "depends_on": {names["rest"]: {"condition": "service_healthy"}},
-        "env_file": [str(env_files["functions"])],
+        # Later files win in Compose, so the runtime file (reserved keys) must come last.
+        "env_file": [str(write_function_config_env(config["id"])), str(env_files["functions"])],
         "healthcheck": {
             "test": ["CMD-SHELL", "timeout 1 bash -c '</dev/tcp/127.0.0.1/9000'"],
             "interval": "5s",
@@ -536,6 +547,18 @@ def render() -> tuple[list[str], list[str]]:
         tenant_services_config, tenant_volumes = tenant_services(project, shared_env)
         services.update(tenant_services_config)
         volumes.update(tenant_volumes)
+    # Base projects (poc-a, poc-b) are defined in compose.full.yaml, not here, so their served function mounts are added here.
+    # Base functions services also get their project's non-secret config. Their static `environment` (reserved keys) wins over env_file.
+    base_functions = base_functions_services()
+    for service, mounts in function_mounts().items():
+        if service not in services:
+            services[service] = {"volumes": [volume(source, target) for source, target in mounts]}
+    for project_id, service in base_functions.items():
+        services.setdefault(service, {})
+        services[service]["env_file"] = [str(write_function_config_env(project_id))]
+        mounts = secret_mount(project_id)
+        if mounts:
+            services[service].setdefault("volumes", []).extend(mounts)
 
     active = [item for item in projects if item["state"] in {"verifying", "ready"}]
     if active:
@@ -555,6 +578,7 @@ def render() -> tuple[list[str], list[str]]:
     services["api-gw"] = {
         **services.get("api-gw", {}),
         "volumes": [volume(GENERATED_ENVOY, "/etc/envoy/envoy.yaml")],
+        "user": f"{os.getuid()}:{os.getgid()}",
     }
 
     compose_file = {
