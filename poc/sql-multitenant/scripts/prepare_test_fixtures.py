@@ -106,11 +106,11 @@ def main() -> int:
         # only inside this local development stack.
         env = load_env()
         tenants = (
-            ("postgres-a", env.get("TENANT_A_DB_NAME", "project_a"), "a"),
-            ("postgres-b", env.get("TENANT_B_DB_NAME", "project_b"), "b"),
+            ("postgres-a", env.get("TENANT_A_DB_NAME", "postgres"), "a"),
+            ("postgres-b", env.get("TENANT_B_DB_NAME", "postgres"), "b"),
         )
         roles_sql = (PROJECT_DIR / "init" / "roles-viewer-editor.sql").read_text(encoding="utf-8")
-        storage_sql = (PROJECT_DIR / "init" / "storage-viewer-editor.sql").read_text(encoding="utf-8")
+        cron_queues_sql = (PROJECT_DIR / "init" / "project-cron-queues.sql").read_text(encoding="utf-8")
 
         def install(
             service: str,
@@ -120,8 +120,8 @@ def main() -> int:
             scope: str = "project",
         ) -> None:
             apply_sql(service, database, roles_sql, stage=f"{scope} viewer/editor role setup")
+            apply_sql(service, database, cron_queues_sql, stage=f"{scope} Cron and Queues permissions")
             apply_sql(service, database, project_sql, variables=variables, stage=f"{scope} schema fixture")
-            apply_sql(service, database, storage_sql, user="supabase_admin", stage=f"{scope} Storage role setup")
             apply_sql(service, database, SQL, stage=f"{scope} owner RLS and Realtime publication")
             # Users created before Projects had their own login must not keep write access.
             apply_sql(

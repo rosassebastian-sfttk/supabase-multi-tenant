@@ -27,6 +27,8 @@ import function_config as config  # noqa: E402
 import functions as cli  # noqa: E402
 import project_registry as registry  # noqa: E402
 
+_real_probe = cli.probe_function
+
 
 class FakeStack:
     """Stands in for Compose, render, and the in-container probe."""
@@ -236,11 +238,11 @@ class FunctionsCliTest(unittest.TestCase):
         statuses = iter([200, 401, 401])
         seen_tokens: list[str] = []
 
-        def fake_status(url: str, token: str) -> int:
+        def fake_status(project_id, name, token, apikey, profile) -> int:
             seen_tokens.append(token)
             return next(statuses)
 
-        with mock.patch.object(cli, "project_jwt_secret", side_effect=lambda pid: secrets[pid]), mock.patch.object(
+        with mock.patch.object(cli, "project_anon_key", return_value="private-key"), mock.patch.object(cli, "project_jwt_secret", side_effect=lambda pid: secrets[pid]), mock.patch.object(
             cli, "http_status", side_effect=fake_status
         ), mock.patch.object(cli, "load_env", return_value={"API_GW_PORT": "18000"}):
             output = self._run(cli.verify_tokens, "poc-a", "hello", "poc-b")
@@ -310,7 +312,92 @@ class FunctionsCliTest(unittest.TestCase):
             code = cli.main()
         self.assertEqual(code, 1)
         self.assertNotIn(secret, stderr.getvalue())
-        self.assertIn("[redacted]", stderr.getvalue())
+        self.assertIn("runtime recovery failed", stderr.getvalue())
+
+    def test_partial_copy_can_be_retried(self):
+        source = self._source("partial")
+        def fail_copy(source, target, **kwargs):
+            (target / "index.ts").write_text("partial")
+            raise OSError("copy interrupted")
+        with mock.patch.object(cli.shutil, "copytree", side_effect=fail_copy):
+            with self.assertRaises(OSError):
+                cli.publish("poc-a", "partial", source)
+        self.assertFalse(catalog.version_dir("poc-a", "partial", 1).exists())
+        self.assertEqual(cli.publish("poc-a", "partial", source), 1)
+
+    def test_unregistered_version_is_recovered(self):
+        target = catalog.version_dir("poc-a", "orphan", 1)
+        target.mkdir(parents=True)
+        (target / "index.ts").write_text("incomplete")
+        self.assertEqual(cli.publish("poc-a", "orphan", self._source("fresh")), 1)
+
+    def test_failed_config_restores_and_checks_all_functions(self):
+        for name in ("alpha", "beta"):
+            cli.publish("poc-a", name, self._source(name))
+        cli.config_set("poc-a", "GREETING", "before")
+        self.stack.fail_probe_for.add(("beta", 1))
+        with self.assertRaisesRegex(RuntimeError, "runtime recovery failed"):
+            cli.config_set("poc-a", "GREETING", "rejected")
+        self.assertEqual(config.load("poc-a")["GREETING"], "before")
+        self.stack.fail_probe_for.clear()
+        seen = []
+        def reject_new(pid, name):
+            seen.append((name, config.load(pid)["GREETING"]))
+            if name == "beta" and config.load(pid)["GREETING"] == "rejected":
+                raise RuntimeError("bad setting")
+        with mock.patch.object(cli, "probe_function", side_effect=reject_new):
+            with self.assertRaisesRegex(RuntimeError, "bad setting"):
+                cli.config_set("poc-a", "GREETING", "rejected")
+        self.assertEqual(seen, [("alpha", "rejected"), ("beta", "rejected"),
+                                ("alpha", "before"), ("beta", "before")])
+        self.assertEqual(config.load("poc-a")["GREETING"], "before")
+
+    def test_probe_profile_is_versioned_and_restored(self):
+        profile = {"method": "POST", "auth": "authenticated", "body": '{"x":1}'}
+        cli.publish("poc-a", "post-only", self._source("one"), profile)
+        cli.update("poc-a", "post-only", self._source("two"), {"method": "GET", "auth": "anon", "body": ""})
+        cli.rollback("poc-a", "post-only")
+        self.assertEqual(catalog.load_probe("poc-a", "post-only"), profile)
+        with self.assertRaises(ValueError):
+            cli.validate_profile({"method": "BAD", "auth": "anon", "body": ""})
+
+    def test_secrets_isolated_and_restored(self):
+        import function_secrets as secrets
+        with mock.patch.object(secrets, "SECRET_DIR", registry.STATE_DIR / "function-secrets"):
+            cli.change_settings("poc-a", "API_TOKEN", "secret-a", secret=True)
+            cli.change_settings("poc-b", "API_TOKEN", "secret-b", secret=True)
+            self.assertEqual(secrets.load("poc-b")["API_TOKEN"], "secret-b")
+            with self.assertRaises(ValueError):
+                config.set_value("poc-a", "API_TOKEN", "public")
+            for key in ("JWT_SECRET", "SUPABASE_URL", "DENO_DIR", "PATH"):
+                with self.assertRaises(ValueError):
+                    secrets.set_value("poc-a", key, "value")
+            def reject(pid):
+                if secrets.load(pid).get("API_TOKEN") == "bad":
+                    raise RuntimeError("rejected")
+            with mock.patch.object(cli, "apply_config", side_effect=reject):
+                with self.assertRaisesRegex(RuntimeError, "rejected"):
+                    cli.change_settings("poc-a", "API_TOKEN", "bad", secret=True)
+            self.assertEqual(secrets.load("poc-a")["API_TOKEN"], "secret-a")
+            self.assertEqual(secrets.path("poc-a").stat().st_mode & 0o777, 0o600)
+
+    def test_probe_rejects_non_success_and_sends_configured_request(self):
+        cli.publish("poc-a", "post", self._source("post"),
+                    {"method": "POST", "auth": "authenticated", "body": '{"x":1}'})
+        with mock.patch.object(cli, "project_jwt_secret", return_value="test-signing-secret"), mock.patch.object(
+            cli.subprocess, "run"
+        ) as run:
+            for status in (b"405", b"503", b"302"):
+                run.return_value = SimpleNamespace(returncode=0, stdout=status)
+                with self.assertRaises(RuntimeError):
+                    # The setup patches probe_function, so call the original through its saved patch.
+                    _real_probe("poc-a", "post")
+                request = run.call_args.kwargs["input"]
+                self.assertTrue(request.startswith(b"POST /post HTTP/1.0"))
+                self.assertTrue(request.endswith(b'{"x":1}'))
+                self.assertNotIn(b"test-signing-secret", request)
+            run.return_value = SimpleNamespace(returncode=0, stdout=b"200")
+            _real_probe("poc-a", "post")
 
     def test_redact_removes_known_secret_values(self) -> None:
         with mock.patch.object(cli, "secret_values", return_value=["TOPSECRET-VALUE"]):

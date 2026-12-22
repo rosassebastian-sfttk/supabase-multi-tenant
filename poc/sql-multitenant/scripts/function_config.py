@@ -27,7 +27,8 @@ RESERVED_KEYS = {
     "SUPABASE_SERVICE_ROLE_KEY",
     "SUPABASE_DB_URL",
     "VERIFY_JWT",
-    "PROJECT_ID",
+    "PROJECT_ID", "PATH", "HOME", "LD_PRELOAD", "LD_LIBRARY_PATH", "NODE_OPTIONS",
+    "BASH_ENV", "ENV", "SHELL", "PORT", "HOST", "TZ", "LANG",
 }
 
 
@@ -42,7 +43,7 @@ def env_path(project_id: str) -> Path:
 def validate_key(key: str) -> str:
     if not KEY_PATTERN.fullmatch(key):
         raise ValueError("Config keys must be uppercase letters, digits, and underscores, starting with a letter")
-    if key in RESERVED_KEYS:
+    if key in RESERVED_KEYS or key.startswith(("SUPABASE_", "DENO_", "EDGE_", "JWT_", "LD_", "DYLD_")):
         raise ValueError(f"{key} is reserved for the functions runtime and cannot be configured")
     return key
 
@@ -76,6 +77,9 @@ def save(project_id: str, values: dict[str, str]) -> None:
 def set_value(project_id: str, key: str, value: str) -> dict[str, str]:
     validate_key(key)
     validate_value(value)
+    import function_secrets
+    if key in function_secrets.load(project_id):
+        raise ValueError("Key already exists in secrets")
     values = load(project_id)
     values[key] = value
     save(project_id, values)

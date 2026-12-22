@@ -9,6 +9,7 @@ services:
       POSTGRES_PORT: '5432'
       PGPASSWORD: ${TENANT_A_ADMIN_PASSWORD:?Generate .env.dev first}
       TENANT_A_ADMIN_PASSWORD: ${TENANT_A_ADMIN_PASSWORD:?Generate .env.dev first}
+      TENANT_A_APP_PASSWORD: ${TENANT_A_APP_PASSWORD:?Generate .env.dev first}
       TENANT_ADMIN_PASSWORD: ${TENANT_A_ADMIN_PASSWORD:?Generate .env.dev first}
       PGDATABASE: ${TENANT_A_DB_NAME:-postgres}
       JWT_EXP: '3600'
@@ -45,6 +46,7 @@ services:
       POSTGRES_PORT: '5432'
       PGPASSWORD: ${TENANT_B_ADMIN_PASSWORD:?Generate .env.dev first}
       TENANT_B_ADMIN_PASSWORD: ${TENANT_B_ADMIN_PASSWORD:?Generate .env.dev first}
+      TENANT_B_APP_PASSWORD: ${TENANT_B_APP_PASSWORD:?Generate .env.dev first}
       TENANT_ADMIN_PASSWORD: ${TENANT_B_ADMIN_PASSWORD:?Generate .env.dev first}
       PGDATABASE: ${TENANT_B_DB_NAME:-postgres}
       JWT_EXP: '3600'
@@ -313,7 +315,7 @@ services:
         condition: service_healthy
     environment:
       PGRST_DB_URI: postgres://authenticator:${TENANT_A_ADMIN_PASSWORD}@postgres-a:5432/${TENANT_A_DB_NAME:-postgres}
-      PGRST_DB_SCHEMAS: public,graphql_public
+      PGRST_DB_SCHEMAS: public,graphql_public,queues
       PGRST_DB_MAX_ROWS: '1000'
       PGRST_DB_EXTRA_SEARCH_PATH: public
       PGRST_DB_ANON_ROLE: anon
@@ -337,7 +339,7 @@ services:
         condition: service_healthy
     environment:
       PGRST_DB_URI: postgres://authenticator:${TENANT_B_ADMIN_PASSWORD}@postgres-b:5432/${TENANT_B_DB_NAME:-postgres}
-      PGRST_DB_SCHEMAS: public,graphql_public
+      PGRST_DB_SCHEMAS: public,graphql_public,queues
       PGRST_DB_MAX_ROWS: '1000'
       PGRST_DB_EXTRA_SEARCH_PATH: public
       PGRST_DB_ANON_ROLE: anon
@@ -484,7 +486,7 @@ services:
       POSTGRES_PASSWORD: ${TENANT_A_ADMIN_PASSWORD}
       POSTGRES_USER_READ_WRITE: postgres
       PG_META_CRYPTO_KEY: ${TENANT_A_META_CRYPTO_KEY}
-      PGRST_DB_SCHEMAS: public,graphql_public
+      PGRST_DB_SCHEMAS: public,graphql_public,queues
       PGRST_DB_MAX_ROWS: '1000'
       PGRST_DB_EXTRA_SEARCH_PATH: public
       DEFAULT_ORGANIZATION_NAME: Local projects
@@ -526,7 +528,7 @@ services:
       POSTGRES_PASSWORD: ${TENANT_B_ADMIN_PASSWORD}
       POSTGRES_USER_READ_WRITE: postgres
       PG_META_CRYPTO_KEY: ${TENANT_B_META_CRYPTO_KEY}
-      PGRST_DB_SCHEMAS: public,graphql_public
+      PGRST_DB_SCHEMAS: public,graphql_public,queues
       PGRST_DB_MAX_ROWS: '1000'
       PGRST_DB_EXTRA_SEARCH_PATH: public
       DEFAULT_ORGANIZATION_NAME: Local projects

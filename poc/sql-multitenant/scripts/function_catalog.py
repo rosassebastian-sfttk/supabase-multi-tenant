@@ -8,6 +8,7 @@ Layout, per project and function name:
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,10 @@ CREATE TABLE IF NOT EXISTS function_versions (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (project_id, name, version)
+);
+CREATE TABLE IF NOT EXISTS function_probes (
+    project_id TEXT NOT NULL, name TEXT NOT NULL, version INTEGER NOT NULL,
+    profile TEXT NOT NULL, PRIMARY KEY (project_id, name, version)
 );
 """
 
@@ -155,3 +160,25 @@ def function_mounts() -> dict[str, list[tuple[Path, str]]]:
             if source.is_dir():
                 mounts.setdefault(service, []).append((source, f"/home/deno/functions/{name}"))
     return mounts
+
+
+
+def save_probe(project_id: str, name: str, version: int, profile: dict) -> None:
+    with registry.connect() as database:
+        database.execute(
+            "INSERT INTO function_probes VALUES (?, ?, ?, ?)",
+            (project_id, name, version, json.dumps(profile)),
+        )
+
+
+def load_probe(project_id: str, name: str) -> dict:
+    ensure_schema()
+    active = active_version(project_id, name)
+    if not active:
+        return {"method": "GET", "auth": "anon", "body": ""}
+    with registry.connect() as database:
+        row = database.execute(
+            "SELECT profile FROM function_probes WHERE project_id=? AND name=? AND version=?",
+            (project_id, name, active["version"]),
+        ).fetchone()
+    return json.loads(row[0]) if row else {"method": "GET", "auth": "anon", "body": ""}

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import subprocess
@@ -15,6 +16,7 @@ from typing import Any
 from common import compose_project_name
 from function_catalog import base_functions_services, function_mounts
 from function_config import write_env as write_function_config_env
+import function_secrets
 from project_registry import PROJECT_DIR, RUNTIME_DIR, ensure_layout, get_project, list_projects, load_secret, tenant_config
 
 
@@ -50,6 +52,7 @@ def write_private(path: Path, content: str) -> None:
     path.parent.chmod(0o700)
     temporary = path.with_suffix(path.suffix + ".tmp")
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(descriptor, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as output:
         output.write(content)
     temporary.chmod(0o600)
@@ -130,6 +133,11 @@ def service_env_files(project: dict[str, Any]) -> dict[str, Path]:
         write_env_file(path, content)
         rendered[component] = path
     return rendered
+
+
+def secret_mount(project_id: str) -> list[dict[str, Any]]:
+    path = function_secrets.path(project_id)
+    return [volume(path, "/home/deno/function-secrets.json")] if path.is_file() else []
 
 
 def tenant_services(project: dict[str, Any], shared_env: dict[str, str]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -223,7 +231,7 @@ def tenant_services(project: dict[str, Any], shared_env: dict[str, str]) -> tupl
         "depends_on": {names["postgres"]: {"condition": "service_healthy"}},
         "env_file": [str(env_files["rest"])],
         "environment": {
-            "PGRST_DB_SCHEMAS": "public,graphql_public",
+            "PGRST_DB_SCHEMAS": "public,graphql_public,queues",
             "PGRST_DB_MAX_ROWS": "1000",
             "PGRST_DB_EXTRA_SEARCH_PATH": "public",
             "PGRST_DB_ANON_ROLE": "anon",
@@ -263,6 +271,7 @@ def tenant_services(project: dict[str, Any], shared_env: dict[str, str]) -> tupl
             volume(REPOSITORY_ROOT / "docker" / "volumes" / "functions" / "main", "/home/deno/functions/main"),
             volume(PROJECT_DIR / "functions" / "tenant-probe", "/home/deno/functions/tenant-probe"),
             *[volume(source, target) for source, target in function_mounts().get(names["functions"], [])],
+            *secret_mount(config["id"]),
             f"functions-cache-{id_key}:/root/.cache/deno",
         ],
         "depends_on": {names["rest"]: {"condition": "service_healthy"}},
@@ -288,7 +297,7 @@ def tenant_services(project: dict[str, Any], shared_env: dict[str, str]) -> tupl
             "POSTGRES_PORT": 5432,
             "POSTGRES_HOST": names["postgres"],
             "POSTGRES_USER_READ_WRITE": "postgres",
-            "PGRST_DB_SCHEMAS": "public,graphql_public",
+            "PGRST_DB_SCHEMAS": "public,graphql_public,queues",
             "PGRST_DB_MAX_ROWS": "1000",
             "PGRST_DB_EXTRA_SEARCH_PATH": "public",
             "DEFAULT_ORGANIZATION_NAME": "Local projects",
@@ -323,11 +332,58 @@ def envoy_project_routes(project: dict[str, Any], api_port: str) -> str:
     rest = f"rest_{suffix}"
     functions = f"functions_{suffix}"
     domain = json.dumps(f"{config['host']}:{api_port}")
+    storage_prefix_header = '''
+          request_headers_to_add:
+            - header:
+                key: x-forwarded-prefix
+                value: /storage/v1
+              append_action: OVERWRITE_IF_EXISTS_OR_ADD'''
+    public_routes = "\n".join(
+        f'''        - name: {name}
+          match:
+            prefix: {prefix}
+            headers:
+              - name: ':method'
+                string_match:
+                  {matcher}
+          route:
+            cluster: storage_api
+            prefix_rewrite: {rewrite}
+            timeout: 30s
+          typed_per_filter_config:
+            envoy.filters.http.jwt_authn:
+              '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+              disabled: true{storage_prefix_header}'''
+        for name, prefix, rewrite, matcher in (
+            (
+                f"{name}_storage_public",
+                "/storage/v1/object/public/",
+                "/object/public/",
+                "safe_regex:\n                    regex: GET|HEAD",
+            ),
+            (
+                f"{name}_storage_render_public",
+                "/storage/v1/render/image/public/",
+                "/render/image/public/",
+                "safe_regex:\n                    regex: GET|HEAD",
+            ),
+            (
+                f"{name}_storage_signed",
+                "/storage/v1/object/sign/",
+                "/object/sign/",
+                "exact: GET",
+            ),
+        )
+    )
     return f'''    - name: {name}
       domains:
         - {domain}
       cors: *cors
       request_headers_to_add: *trusted_tenant_headers
+      typed_per_filter_config:
+        envoy.filters.http.jwt_authn:
+          '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+          requirement_name: tenant_{suffix}
       routes:
         - name: {name}_auth
           match:
@@ -355,6 +411,7 @@ def envoy_project_routes(project: dict[str, Any], api_port: str) -> str:
             cluster: {rest}
             prefix_rewrite: /
             timeout: 30s
+{public_routes}
         - name: {name}_storage
           match:
             prefix: /storage/v1/
@@ -372,6 +429,10 @@ def envoy_project_routes(project: dict[str, Any], api_port: str) -> str:
             prefix: /realtime/v1/api/tenants
           direct_response:
             status: 404
+          typed_per_filter_config:
+            envoy.filters.http.jwt_authn:
+              '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+              disabled: true
         - name: {name}_realtime
           match:
             prefix: /realtime/v1/
@@ -391,7 +452,11 @@ def envoy_project_routes(project: dict[str, Any], api_port: str) -> str:
           match:
             prefix: /
           direct_response:
-            status: 404'''
+            status: 404
+          typed_per_filter_config:
+            envoy.filters.http.jwt_authn:
+              '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.PerRouteConfig
+              disabled: true'''
 
 
 def envoy_cluster(name: str, host: str, port: int) -> str:
@@ -415,7 +480,9 @@ def render_envoy(projects: list[dict[str, Any]], api_port: str) -> str:
     source = BASE_ENVOY.read_text(encoding="utf-8")
     route_marker = "                    # GENERATED_PROJECT_VHOSTS"
     cluster_marker = "    # GENERATED_PROJECT_CLUSTERS"
-    if source.count(route_marker) != 1 or source.count(cluster_marker) != 1:
+    provider_marker = "                        # GENERATED_PROJECT_JWT_PROVIDERS"
+    requirement_marker = "                        # GENERATED_PROJECT_JWT_REQUIREMENTS"
+    if any(source.count(marker) != 1 for marker in (route_marker, cluster_marker, provider_marker, requirement_marker)):
         raise RuntimeError("Envoy template is missing a generated-project insertion point")
     active = [item for item in projects if item["state"] in {"verifying", "ready"}]
     routes = "\n".join(
@@ -433,8 +500,38 @@ def render_envoy(projects: list[dict[str, Any]], api_port: str) -> str:
                 envoy_cluster(f"functions_{suffix}", names["functions"], 9000),
             ]
         )
+    shared_env = parse_env(PROJECT_DIR / ".env.dev")
+    tenants: list[tuple[str, str]] = [
+        ("a", shared_env["TENANT_A_JWT_SECRET"]),
+        ("b", shared_env["TENANT_B_JWT_SECRET"]),
+    ]
+    for project in active:
+        config = tenant_config(project)
+        secrets = load_secret(project)
+        tenants.append((config["id"].replace("-", "_"), secrets[f"{config['tenant_prefix']}_JWT_SECRET"]))
+    providers: list[str] = []
+    requirements: list[str] = []
+    for suffix, secret in tenants:
+        key = base64.urlsafe_b64encode(secret.encode("utf-8")).rstrip(b"=").decode("ascii")
+        jwks = json.dumps({"keys": [{"kty": "oct", "alg": "HS256", "k": key}]}, separators=(",", ":"))
+        providers.append(
+            f'''                          tenant_{suffix}_apikey:
+                            from_headers:
+                              - name: apikey
+                            from_params:
+                              - apikey
+                            forward: true
+                            local_jwks:
+                              inline_string: {json.dumps(jwks)}'''
+        )
+        requirements.append(
+            f'''                          tenant_{suffix}:
+                            provider_name: tenant_{suffix}_apikey'''
+        )
     source = source.replace(route_marker, routes)
-    return source.replace(cluster_marker, "\n".join(clusters))
+    source = source.replace(cluster_marker, "\n".join(clusters))
+    source = source.replace(provider_marker, "\n".join(providers))
+    return source.replace(requirement_marker, "\n".join(requirements))
 
 
 def render() -> tuple[list[str], list[str]]:
@@ -459,6 +556,9 @@ def render() -> tuple[list[str], list[str]]:
     for project_id, service in base_functions.items():
         services.setdefault(service, {})
         services[service]["env_file"] = [str(write_function_config_env(project_id))]
+        mounts = secret_mount(project_id)
+        if mounts:
+            services[service].setdefault("volumes", []).extend(mounts)
 
     active = [item for item in projects if item["state"] in {"verifying", "ready"}]
     if active:
