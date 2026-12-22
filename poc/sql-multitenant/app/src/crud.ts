@@ -29,17 +29,21 @@ export async function insertRecord(project: ProjectConfig, payload: string, owne
  * returns success with zero rows. Ask for the affected rows back and treat zero as a denial.
  */
 export async function updateRecord(project: ProjectConfig, id: string, payload: string) {
-  const { data, error } = await getClient(project).from(TABLE).update({ payload }).eq('id', id).select(COLUMNS)
+  const { data, error } = await getClient(project)
+    .from(TABLE)
+    .update({ payload })
+    .eq('id', id)
+    .select(COLUMNS)
   if (error) return { data: null, error }
   if (!data || data.length === 0) {
     return {
       data: null,
       error: new PermissionDeniedError(
-        'Update changed 0 rows: the record does not exist, or Row Level Security hides it from this user',
+        'Update changed 0 rows: the record does not exist, or Row Level Security hides it from this user'
       ),
     }
   }
-  return { data: data[0] as TenantRecord, error: null }
+  return { data: data[0], error: null }
 }
 
 export async function deleteRecord(project: ProjectConfig, id: string) {
@@ -49,7 +53,7 @@ export async function deleteRecord(project: ProjectConfig, id: string) {
     return {
       data: null,
       error: new PermissionDeniedError(
-        'Delete removed 0 rows: the record does not exist, or Row Level Security hides it from this user',
+        'Delete removed 0 rows: the record does not exist, or Row Level Security hides it from this user'
       ),
     }
   }

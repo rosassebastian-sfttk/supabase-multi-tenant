@@ -5,10 +5,9 @@ Sources, the same ones `scripts/projects.py list` uses:
   * the base projects A and B (from .env.dev), and
   * the projects of the local catalog (.projects/catalog.sqlite3) that are `ready`.
 
-By default the output contains public data only: id, name, API URL, anon key, and bucket.
-`--with-service-keys` adds each project's service_role key. Use it only from server-side
-local scripts (app/scripts/ensure-test-users.mjs); never write that output to a file that
-the browser can load.
+The output contains public data only: id, name, API URL, anon key, and bucket. Privileged
+credentials are read directly from ignored local files by the server-side test script and
+are never written to this command's output.
 
 The bucket is the one listed for that project id in tenants.json when there is one;
 otherwise it is `tenant-<id>-files`.
@@ -33,7 +32,7 @@ def bucket_overrides() -> dict[str, str]:
     return {item["id"]: item["bucket"] for item in tenants if "id" in item and "bucket" in item}
 
 
-def list_projects(with_service_keys: bool) -> list[dict[str, str]]:
+def list_projects() -> list[dict[str, str]]:
     env = load_env()
     port = env.get("API_GW_PORT", "18000")
     buckets = bucket_overrides()
@@ -54,19 +53,16 @@ def list_projects(with_service_keys: bool) -> list[dict[str, str]]:
             "anonKey": anon_key,
             "bucket": buckets.get(config["id"], f"tenant-{config['id']}-files"),
         }
-        if with_service_keys:
-            service_key = values.get(f"{prefix}_SERVICE_ROLE_KEY")
-            if not service_key:
-                raise SystemExit(f"Missing {prefix}_SERVICE_ROLE_KEY for project {config['id']}")
-            item["serviceKey"] = service_key
         projects.append(item)
     return projects
 
 
 def main(argv: list[str]) -> int:
-    with_service_keys = "--with-service-keys" in argv
+    if argv:
+        print("Usage: scripts/export_public_projects.py", file=sys.stderr)
+        return 2
     try:
-        print(json.dumps(list_projects(with_service_keys), indent=2))
+        print(json.dumps(list_projects(), indent=2))
     except (RuntimeError, OSError) as error:
         print(f"Could not list projects: {error}", file=sys.stderr)
         return 1

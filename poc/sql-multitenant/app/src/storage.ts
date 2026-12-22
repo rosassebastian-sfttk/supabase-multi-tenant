@@ -1,6 +1,7 @@
 import type { ProjectConfig } from './types'
 import { getClient } from './supabase'
 import { PermissionDeniedError } from './errors'
+import { replaceExistingFile } from './storage-operations.mjs'
 
 export interface StorageFile {
   name: string
@@ -26,27 +27,28 @@ export function isFolder(file: StorageFile): boolean {
 }
 
 export async function listFiles(project: ProjectConfig, prefix = '') {
-  return getClient(project).storage.from(project.bucket).list(prefix, {
-    limit: 100,
-    offset: 0,
-    sortBy: { column: 'name', order: 'asc' },
-  })
+  return getClient(project)
+    .storage.from(project.bucket)
+    .list(prefix, {
+      limit: 100,
+      offset: 0,
+      sortBy: { column: 'name', order: 'asc' },
+    })
 }
 
 /** Upload a new object. Fails if the path already exists (use replaceFile to overwrite). */
 export async function uploadFile(project: ProjectConfig, path: string, file: File) {
-  return getClient(project).storage.from(project.bucket).upload(path, file, {
-    contentType: file.type || undefined,
-    upsert: false,
-  })
+  return getClient(project)
+    .storage.from(project.bucket)
+    .upload(path, file, {
+      contentType: file.type || undefined,
+      upsert: false,
+    })
 }
 
 /** Overwrite an existing object. Needs UPDATE permission on that object. */
 export async function replaceFile(project: ProjectConfig, path: string, file: File) {
-  return getClient(project).storage.from(project.bucket).upload(path, file, {
-    contentType: file.type || undefined,
-    upsert: true,
-  })
+  return replaceExistingFile(getClient(project).storage.from(project.bucket), path, file)
 }
 
 /** Rename an object by copying it to a new path and removing the old one.
@@ -54,7 +56,8 @@ export async function replaceFile(project: ProjectConfig, path: string, file: Fi
  */
 export async function renameFile(project: ProjectConfig, oldPath: string, newPath: string) {
   const { data: blob, error: downloadError } = await downloadFile(project, oldPath)
-  if (downloadError || !blob) return { data: null, error: downloadError ?? new Error('Download failed') }
+  if (downloadError || !blob)
+    return { data: null, error: downloadError ?? new Error('Download failed') }
 
   const file = new File([blob], newPath.split('/').pop() ?? newPath, {
     type: blob.type || 'application/octet-stream',
@@ -102,7 +105,7 @@ export async function removeFile(project: ProjectConfig, path: string) {
     return {
       data: null,
       error: new PermissionDeniedError(
-        'Remove deleted 0 objects: the file does not exist, or you are not allowed to delete it',
+        'Remove deleted 0 objects: the file does not exist, or you are not allowed to delete it'
       ),
     }
   }
@@ -130,9 +133,9 @@ export async function changeMemberRole(project: ProjectConfig, userId: string, r
     return {
       data: null,
       error: new PermissionDeniedError(
-        'Role change updated 0 rows: only a bucket admin can change another member, and nobody can change their own membership',
+        'Role change updated 0 rows: only a bucket admin can change another member, and nobody can change their own membership'
       ),
     }
   }
-  return { data: data[0] as BucketMember, error: null }
+  return { data: data[0], error: null }
 }

@@ -15,7 +15,10 @@ const TIMEOUT_MS = 5000
  * CORS preflight itself, so a response (any status) proves the preflight passed. A thrown
  * TypeError means the preflight was refused or the project is unreachable.
  */
-async function send(url: string, init: RequestInit = {}): Promise<{ status: number } | { error: string }> {
+async function send(
+  url: string,
+  init: RequestInit = {}
+): Promise<{ status: number } | { error: string }> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
   try {
@@ -30,7 +33,12 @@ async function send(url: string, init: RequestInit = {}): Promise<{ status: numb
   }
 }
 
-function result(endpoint: string, outcome: { status: number } | { error: string }, accept: (status: number) => boolean, note?: string): EndpointResult {
+function result(
+  endpoint: string,
+  outcome: { status: number } | { error: string },
+  accept: (status: number) => boolean,
+  note?: string
+): EndpointResult {
   if ('error' in outcome) return { endpoint, ok: false, error: outcome.error }
   const ok = accept(outcome.status)
   return { endpoint, ok, status: outcome.status, note: ok ? undefined : note }
@@ -72,12 +80,30 @@ export async function testProjectConnection(project: ProjectConfig): Promise<End
   ])
 
   return [
-    result('Auth (token endpoint, CORS)', auth, (s) => s === 400 || (s >= 200 && s < 300)),
+    result(
+      'Auth (token endpoint, CORS)',
+      auth,
+      (s) => s === 400 || s === 401,
+      'Auth did not return the expected invalid-credentials response.'
+    ),
     result('REST read (CORS, apikey)', restRead, (s) => s >= 200 && s < 300),
-    result('REST write headers (CORS preflight for POST)', restWrite, (s) => s !== 0,
-      'The preflight passed; the write itself is expected to be refused.'),
-    result('Storage upload headers (CORS: x-upsert, cache-control)', storageHeaders, (s) => s !== 0),
-    result('Public Storage link needs no key', publicLink, (s) => s === 400 || s === 404 || (s >= 200 && s < 300),
-      'HTTP 401/403: the gateway is asking for an API key on public links.'),
+    result(
+      'REST write headers (CORS preflight for POST)',
+      restWrite,
+      (s) => [400, 401, 403].includes(s),
+      'Expected a client-side rejection after the browser CORS preflight.'
+    ),
+    result(
+      'Storage upload headers (CORS: x-upsert, cache-control)',
+      storageHeaders,
+      (s) => [400, 401, 403, 404].includes(s),
+      'Expected a client-side response after the browser CORS preflight.'
+    ),
+    result(
+      'Public Storage link needs no key',
+      publicLink,
+      (s) => [200, 400, 404].includes(s),
+      'HTTP 401/403: the gateway is asking for an API key on public links.'
+    ),
   ]
 }

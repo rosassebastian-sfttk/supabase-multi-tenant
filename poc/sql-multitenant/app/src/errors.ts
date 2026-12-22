@@ -1,4 +1,5 @@
 import type { ProjectConfig } from './types'
+import { isPermissionError, sanitizeDiagnostic } from './config-validation.mjs'
 
 export type ErrorKind = 'permission' | 'auth' | 'network' | 'other'
 
@@ -8,7 +9,7 @@ export interface AppError {
   operation?: string
   code?: string
   status?: number
-  project?: ProjectConfig
+  project?: Pick<ProjectConfig, 'id' | 'label'>
   timestamp: Date
 }
 
@@ -29,8 +30,6 @@ interface ErrorLike {
   code?: unknown
   status?: unknown
   statusCode?: unknown
-  details?: unknown
-  hint?: unknown
   name?: unknown
 }
 
@@ -59,29 +58,43 @@ function toNumber(value: unknown): number | undefined {
 }
 
 /** Turns an SDK error (PostgREST, Storage, Auth, network, or this app) into a readable record. */
-export function describeError(error: unknown): Pick<AppError, 'message' | 'kind' | 'code' | 'status'> {
-  if (typeof error === 'string') return { message: error, kind: 'other' }
+export function describeError(
+  error: unknown
+): Pick<AppError, 'message' | 'kind' | 'code' | 'status'> {
+  if (typeof error === 'string') return { message: sanitizeDiagnostic(error), kind: 'other' }
   if (!error || typeof error !== 'object') return { message: 'Unknown error', kind: 'other' }
 
   const item = error as ErrorLike
-  const message = typeof item.message === 'string' && item.message ? item.message : 'Unknown error'
+  const message = sanitizeDiagnostic(
+    typeof item.message === 'string' && item.message ? item.message : 'Unknown error'
+  )
   const code = typeof item.code === 'string' ? item.code : undefined
   const status = toNumber(item.status) ?? toNumber(item.statusCode)
   const lower = message.toLowerCase()
-  const details = typeof item.details === 'string' && item.details ? ` — ${item.details}` : ''
-  const hint = typeof item.hint === 'string' && item.hint ? ` (hint: ${item.hint})` : ''
 
-  if (item.name === 'PermissionDeniedError' || code === '42501' || lower.includes('row-level security') ||
-      lower.includes('permission denied') || lower.includes('not authorized') || lower.includes('unauthorized') ||
-      status === 403) {
-    return { message: `${message}${details}${hint}`, kind: 'permission', code, status }
+  if (item.name === 'PermissionDeniedError' || isPermissionError(error)) {
+    const permissionMessage = lower.includes('object not found')
+      ? `${message}. Check that the file exists and that this user has bucket membership.`
+      : message
+    return { message: permissionMessage, kind: 'permission', code, status }
   }
-  if (status === 401 || lower.includes('invalid login') || lower.includes('jwt') || lower.includes('refresh token') ||
-      lower.includes('already registered') || lower.includes('email not confirmed')) {
-    return { message: `${message}${details}${hint}`, kind: 'auth', code, status }
+  if (
+    status === 401 ||
+    lower.includes('invalid login') ||
+    lower.includes('jwt') ||
+    lower.includes('refresh token') ||
+    lower.includes('already registered') ||
+    lower.includes('email not confirmed')
+  ) {
+    return { message, kind: 'auth', code, status }
   }
-  if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('network request failed') ||
-      lower.includes('load failed') || lower.includes('abort')) {
+  if (
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('network request failed') ||
+    lower.includes('load failed') ||
+    lower.includes('abort')
+  ) {
     return {
       message: `${message}. Check that the local stack is running and that *.localhost resolves to 127.0.0.1.`,
       kind: 'network',
@@ -89,13 +102,18 @@ export function describeError(error: unknown): Pick<AppError, 'message' | 'kind'
       status,
     }
   }
-  return { message: `${message}${details}${hint}`, kind: 'other', code, status }
+  return { message, kind: 'other', code, status }
 }
 
 /** Records an error for the Errors panel. `operation` says what the user was doing. */
 export function reportError(error: unknown, project?: ProjectConfig, operation?: string): AppError {
   const described = describeError(error)
-  const entry: AppError = { ...described, operation, project, timestamp: new Date() }
+  const entry: AppError = {
+    ...described,
+    operation: operation ? sanitizeDiagnostic(operation) : undefined,
+    project: project ? { id: project.id, label: project.label } : undefined,
+    timestamp: new Date(),
+  }
   errors.unshift(entry)
   // Keep only the most recent 30 errors.
   if (errors.length > 30) errors.length = 30

@@ -1,10 +1,10 @@
 import './style.css'
-import { loadProjects, loadTestUsers } from './config'
+import { loadProjects } from './config'
 import { initUI } from './ui'
 
 async function main() {
   try {
-    const [projects, testUsers] = await Promise.all([loadProjects(), loadTestUsers()])
+    const projects = await loadProjects()
     if (projects.length === 0) {
       document.body.innerHTML = `
         <main style="padding:2rem">
@@ -14,7 +14,7 @@ async function main() {
       `
       return
     }
-    initUI(projects, testUsers)
+    initUI(projects)
   } catch (error) {
     document.body.innerHTML = `
       <main style="padding:2rem">

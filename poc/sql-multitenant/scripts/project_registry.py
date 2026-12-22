@@ -90,12 +90,17 @@ def connect() -> Iterator[sqlite3.Connection]:
 def operator_lock() -> Iterator[None]:
     ensure_layout()
     descriptor = os.open(LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o600)
+    acquired = False
     try:
         flock(descriptor, LOCK_EX)
+        acquired = True
         yield
     finally:
-        flock(descriptor, LOCK_UN)
-        os.close(descriptor)
+        try:
+            if acquired:
+                flock(descriptor, LOCK_UN)
+        finally:
+            os.close(descriptor)
 
 
 @contextlib.contextmanager
@@ -103,12 +108,17 @@ def catalog_lock() -> Iterator[None]:
     """Serialize brief project reservations without waiting for long provisioning work."""
     ensure_layout()
     descriptor = os.open(CATALOG_LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o600)
+    acquired = False
     try:
         flock(descriptor, LOCK_EX)
+        acquired = True
         yield
     finally:
-        flock(descriptor, LOCK_UN)
-        os.close(descriptor)
+        try:
+            if acquired:
+                flock(descriptor, LOCK_UN)
+        finally:
+            os.close(descriptor)
 
 
 def now() -> int:

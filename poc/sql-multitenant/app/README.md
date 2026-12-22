@@ -1,144 +1,112 @@
 # Supabase Multi-tenant Local App
 
-Browser app for checking, with the Supabase JavaScript SDK, that the projects of the local
-`poc/sql-multitenant` stack work. It only **shows and tests** the projects that already exist in
-the stack; creating or administering projects is not done here (that belongs to the internal admin
-panel). The browser only ever receives **public (anon) keys**.
+Browser client for exercising the existing local Supabase projects through `@supabase/supabase-js`. The project list is generated from the stack configuration. Project creation and administration stay in the local operator CLI.
 
-## Which projects appear
+## Start the local stack and app
 
-`npm run config` writes `public/projects.json` from the stack itself, through
-`../scripts/export_public_projects.py`:
+From the repository root, initialize the private local environment once, then start the full stack and its fixtures:
 
-- the base projects A and B (from `../.env.dev`), and
-- every project of the local catalog (`../.projects/`) whose state is `ready`, for example one created with
-  `python3 scripts/projects.py create`.
-
-The file holds, per project, only: id, name, API URL, anon key, and bucket. Nothing is typed by hand.
-To show a new project, create it in the stack, then run `npm run config` and reload the page.
-
-The bucket is `tenant-<id>-files`. `../tenants.json` can override it per project id (A and B use
-`tenant-a-files` and `tenant-b-files`).
-
-## Prerequisites
-
-1. The stack is running with the fixtures installed:
-
-   ```bash
-   cd poc/sql-multitenant
-   ./scripts/full-stack.sh up
-   ./scripts/full-stack.sh verify
-   ```
-
-2. Every project host resolves to `127.0.0.1`. Most systems resolve `*.localhost` by themselves. On Windows add
-   one line per project to `C:\Windows\System32\drivers\etc\hosts` (Notepad as Administrator), for example:
-
-   ```
-   127.0.0.1 poc-a.localhost
-   127.0.0.1 poc-b.localhost
-   ```
-
-3. Node.js 20+, npm, and Python 3 (the config scripts call the stack's Python helper; set `PYTHON` to choose the
-   executable).
-
-## Quick start
-
-```bash
-cd poc/sql-multitenant/app
-npm install
-npm run config       # public/projects.json: the projects that exist in the stack
-npm run test-users   # creates the test users, their bucket memberships, and the buckets
-npm run dev          # http://localhost:5173
+```sh
+cd poc/sql-multitenant
+./scripts/full-stack.sh env
+./scripts/full-stack.sh deps
+./scripts/full-stack.sh up
 ```
 
-`npm run test-users` uses each project's service key **on this machine only**; the keys are kept in memory and
-are never written to a file or sent to the browser. It creates, per project:
+The `env` command creates `.env.dev` without printing credentials or overwriting an existing file. On Windows, run the stack shell commands from Git Bash and make sure Python 3, Node.js, npm, Docker Desktop, and Git for Windows are available on `PATH`.
 
-| User | Project role | Bucket role |
-| --- | --- | --- |
-| `editor-<id>@example.test` | editor | editor |
-| `viewer-<id>@example.test` | viewer | viewer |
-| `admin-<id>@example.test` | editor | admin |
+Each project hostname must resolve to loopback. Most systems resolve `*.localhost` automatically. On Windows, add the project hostnames to `C:\Windows\System32\drivers\etc\hosts` from an elevated editor:
 
-The password is `Password123!` unless `APP_TEST_PASSWORD` is set. Accounts created with **Sign up** in the app are
-viewers without bucket membership.
+```text
+127.0.0.1 poc-a.localhost
+127.0.0.1 poc-b.localhost
+```
 
-## What the app does
+For projects created later, add their `<id>.localhost` hostname too. Then start the app:
 
-- **Project tabs**: one tab per project, with its state (`signed in`, `anonymous`, `unreachable`). Each project has
-  its own client and its own stored session (`sb-session-<id>`), so signing in or out in one never touches another.
-- **Authentication**: sign up, sign in, sign out, and the pre-created test users. A signed-in user sees the role of
-  its token and when it expires; **Refresh session** gets a new token (a role change only applies after a refresh).
-- **Connection diagnostics**: real browser requests that prove Auth, REST, and Storage answer and that CORS allows
-  the headers the SDK sends (including `x-upsert`), and that a public link is not blocked by an API-key check.
-- **CRUD**: create, edit, and delete test records (`tenant_owned_records`). Each user sees only their own records.
-  The **Test by ID** panel sends an update or delete for a record id you paste, to prove another user's record is
-  refused (other users' records are invisible, so there is no row to click).
-- **Storage**: upload a new file, replace (overwrite) an existing one, list with folders, download, create a signed
-  URL, and delete. The panel shows your bucket role and the bucket members; a bucket admin can change another
-  member's role.
-- **Errors**: every failed operation is listed with the project, the operation, the HTTP status, and the database or
-  Storage code. Permission failures are marked **PERMISSION DENIED**. Row Level Security often hides a row instead
-  of failing (an update or delete that matches nothing returns success with zero rows), so the app treats "zero rows
-  changed" as a denial and says so.
+```sh
+cd poc/sql-multitenant/app
+npm ci
+npm run config
+npm run dev
+```
 
-## Verify that everything works
+Open `http://localhost:5173`. Use Node.js 24 as pinned by the repository. Node.js 22 or newer is required by this app's SDK.
 
-### Automatic
+`npm run config` writes `public/projects.json` with the project ID, label, API URL, public anon or publishable key, and bucket for each ready project. The browser uses each project's URL and public key. Unknown fields and secret/service-role keys are rejected. Add a project through `scripts/projects.py create`, wait for `ready`, run `npm run config`, and reload the app.
 
-```bash
-npm run config && npm run test-users
+## Run automated checks
+
+```sh
+cd poc/sql-multitenant/app
+npm test
+npm run build
+npm run config
 npm run verify
 ```
 
-`npm run verify` runs the permission matrix below against every project in `public/projects.json`, with the same
-public keys and users as the browser, prints `PASS`/`FAIL` lines, and exits with code 1 if any check fails. Paste its
-output in the PR.
+`npm run verify` creates fresh temporary accounts for every configured project, runs Auth, CRUD/RLS, Storage and cross-project checks with public SDK clients, and deletes the temporary accounts afterward. It creates and removes test records and files. A rejected operation passes only when the response identifies a permission denial or RLS returns zero affected rows. Transport errors and server failures are reported as failures.
 
-### By hand in the browser
+## Repeat the browser checks
 
-Repeat for each project tab (A, B, and any other).
+To create test accounts that remain available for a manual session, set a local password before running the script. The script prints account emails and roles only. It never writes credentials to a file. Each invocation creates new accounts and does not reset existing users.
 
-| As | Do | Expected |
-| --- | --- | --- |
-| viewer | Create a record | **PERMISSION DENIED** in Errors |
-| viewer | List and download files | works |
-| viewer | Upload, replace, or delete a file | **PERMISSION DENIED** |
-| editor | Create, edit, and delete its record | works |
-| editor | Upload, replace its file, create a signed URL | works; the signed URL opens in a new tab |
-| editor | Delete a file uploaded by the admin | **PERMISSION DENIED** (0 objects removed) |
-| editor | Test by ID with a record id from another user | **PERMISSION DENIED** (0 rows) |
-| admin | Replace or delete a file uploaded by the editor | works |
-| admin | Change the viewer's bucket role, then change it back | works |
-| admin | Change its own bucket role | **PERMISSION DENIED** |
-| new sign-up | List, download, upload | empty list, then denied |
-| any | Sign in on tab A, open tab B | B stays `anonymous`; reload keeps both separate |
-| any | Sign out on A | B stays signed in |
+macOS or Linux:
 
-Also click **Test connection** on each tab: every line must be green.
+```sh
+APP_TEST_PASSWORD='choose-a-local-test-password' npm run test-users
+```
+
+PowerShell:
+
+```powershell
+$env:APP_TEST_PASSWORD = 'choose-a-local-test-password'
+npm run test-users
+```
+
+Use the listed editor, viewer, and bucket-admin accounts to repeat the role checks below. The same-email account is created in A and B with separate Auth user IDs and separate passwords. Its password is the chosen value plus `-poc-a` for project A and `-poc-b` for project B.
+
+| Account      | Operation                                            | Expected result                                    |
+| ------------ | ---------------------------------------------------- | -------------------------------------------------- |
+| viewer       | Create a record, upload, replace, or delete a file   | Permission denied                                  |
+| viewer       | List and download a permitted file                   | Succeeds                                           |
+| editor       | Create, edit, and delete its record                  | Succeeds                                           |
+| editor       | Upload, replace, download, and delete its own file   | Succeeds                                           |
+| editor       | Delete or replace another user's file                | Permission denied; original file remains unchanged |
+| bucket admin | Replace or delete another member's file              | Succeeds                                           |
+| bucket admin | Change another member's bucket role, then restore it | Succeeds                                           |
+| any          | Sign in to A and B, then sign out of A               | B remains signed in                                |
+| same email   | Sign in to A and B with their respective passwords   | Separate users and sessions                        |
+| any          | Use a project's token with another project's URL     | Rejected                                           |
+
+Also use the app's **Test connection** action for each tab. Permission failures appear in the Errors panel with the project, operation, status, and error code when provided. Diagnostic messages redact tokens and API keys.
+
+## Verify a project created by the local operator
+
+From the repository root, create a project through the existing local CLI, then regenerate the browser configuration:
+
+```sh
+cd poc/sql-multitenant
+python3 scripts/projects.py create --id poc-c --name "Project C"
+python3 scripts/projects.py list
+cd app
+npm run config
+npm run verify
+```
+
+The app code does not change when another ready project is added. Repeat the browser checks on the new project tab.
+
+## Security and test data
+
+- Browser requests use only project public keys and the signed-in user's session.
+- `service_role` keys are read from ignored local stack files by the local test setup process. They are not sent through command output, saved to public files, included in the app bundle, or used by browser code.
+- `public/projects.json`, app build output, generated stack credentials, and the local project catalog are ignored by Git.
+- Accounts created by `npm run test-users` remain in the local Auth projects. The automated `npm run verify` accounts are temporary and removed when the run finishes.
+- The local Envoy CORS configuration accepts browser origins while the stack is running. Keep this stack on the local machine and do not expose its gateway port.
 
 ## Troubleshooting
 
-- **`unreachable` tab**: the stack is down, or the project host does not resolve (see the hosts file above).
-- **No project appears**: run `npm run config` again; the project must be `ready` in the stack
-  (`python3 scripts/projects.py list`).
-- **"Failed to fetch" / CORS error in Errors**: open the diagnostics; check that the gateway is up on the port in
-  `.env.dev` and that the project host is in the `hosts` file.
-- **Empty Storage list for a test user**: run `npm run test-users`; a user without bucket membership always sees
-  an empty bucket.
-- **Test users missing after a new project was created**: run `npm run config && npm run test-users`.
-
-## Files
-
-- `scripts/generate-config.mjs`: writes `public/projects.json` (public data only).
-- `scripts/stack-projects.mjs`: reads the stack's projects through `../scripts/export_public_projects.py`.
-- `scripts/ensure-test-users.mjs`: test users, bucket memberships, and buckets (service keys, local only).
-- `scripts/verify-app.mjs`: the automatic permission matrix.
-- `src/`: the app (`supabase.ts` clients and sessions, `crud.ts`, `storage.ts`, `errors.ts`, `diagnostics.ts`, `ui.ts`).
-- `public/projects.json`, `public/test-users.json`, and `dist/` are generated and git-ignored.
-
-## Notes
-
-- The test password is public to anyone who can open this local app; it exists only for local test accounts.
-- The local gateway allows any browser origin, so while the stack runs any page open in your browser can call it
-  with the public anon keys. Do not expose the stack beyond this machine.
+- If no project appears, run `npm run config` and confirm the project is `ready` with `python3 ../scripts/projects.py list`.
+- If a tab is unreachable or the browser reports CORS errors, confirm the stack is running and the project's `.localhost` hostname resolves to `127.0.0.1`.
+- If Storage is empty, sign in with a user that has a membership in that project's bucket. Bucket membership and the Auth project role are separate permissions.
+- If test accounts are missing, run `npm run test-users` with `APP_TEST_PASSWORD` set. The script creates fresh accounts on each invocation.

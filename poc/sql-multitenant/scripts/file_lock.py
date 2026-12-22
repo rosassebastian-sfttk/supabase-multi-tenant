@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import os
 import platform
 import time
 
@@ -19,6 +21,11 @@ if platform.system() == "Windows":
         treated the same as exclusive locks because msvcrt.locking does not
         distinguish them.
         """
+        os.lseek(fd, 0, os.SEEK_SET)
+        if os.fstat(fd).st_size == 0:
+            os.write(fd, b"\0")
+            os.lseek(fd, 0, os.SEEK_SET)
+
         if operation == LOCK_UN:
             msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
             return
@@ -29,7 +36,9 @@ if platform.system() == "Windows":
             try:
                 msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                 return
-            except OSError:
+            except OSError as error:
+                if error.errno not in {errno.EACCES, errno.EDEADLK}:
+                    raise
                 time.sleep(0.05)
 
 else:

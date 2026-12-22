@@ -6,21 +6,6 @@ export interface ProjectConfig {
   bucket: string
 }
 
-export interface TestUser {
-  key: string
-  email: string
-  projectRole: string
-  bucketRole: string
-  password: string
-}
-
-export interface ProjectTestUsers {
-  id: string
-  label: string
-  bucket: string
-  users: TestUser[]
-}
-
 export type ProjectStatus = 'checking…' | 'signed in' | 'anonymous' | 'unreachable'
 
 export interface SessionInfo {
