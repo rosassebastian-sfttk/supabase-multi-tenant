@@ -407,6 +407,25 @@ def verify_existing(project_id: str) -> int:
             return 1
 
 
+def export_command(project_id: str, out: str) -> int:
+    from pathlib import Path
+
+    import backup_export
+    from backup import BackupError
+
+    try:
+        skipped = backup_export.export_project(
+            project_id, Path(out).resolve(), backup_export.read_passphrase(os.environ)
+        )
+    except BackupError as error:
+        print(f"FAIL: {error}", file=sys.stderr)
+        return 1
+    for table in skipped:
+        print(f"SKIPPED (depends on Storage, phase 2): {table}")
+    print(f"PASS: wrote encrypted Backup of {project_id} to {out}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -422,9 +441,16 @@ def main() -> int:
         "verify", help="run functional checks for a ready project"
     )
     verify_parser.add_argument("--id", required=True)
+    export_parser = commands.add_parser(
+        "export", help="write an encrypted Backup of one project (passphrase from the environment)"
+    )
+    export_parser.add_argument("--id", required=True)
+    export_parser.add_argument("--out", required=True, help="file under the Git-ignored .backups/ folder")
     args = parser.parse_args()
 
     try:
+        if args.command == "export":
+            return export_command(args.id, args.out)
         if args.command == "list":
             display_list()
             return 0
