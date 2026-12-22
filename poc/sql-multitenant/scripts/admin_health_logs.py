@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from common import PROJECT_DIR, compose_project_name, load_env
-from projects import redact
+from projects import all_secret_values
 import function_secrets
 from project_registry import list_projects, base_tenant_configs
 
@@ -81,19 +81,6 @@ _SERVICE_PROBES: dict[str, list[str]] = {
     "control-db": ["pg_isready", "-U", "postgres"],
 }
 
-# Common secret patterns that can appear in service logs and should never leak.
-_SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"(password[:=]\s*)\S+", re.IGNORECASE), r"\1[redacted]"),
-    (re.compile(r"(passwd[:=]\s*)\S+", re.IGNORECASE), r"\1[redacted]"),
-    (re.compile(r"(token[:=]\s*)\S+", re.IGNORECASE), r"\1[redacted]"),
-    (re.compile(r"(cookie[:=]\s*)\S+", re.IGNORECASE), r"\1[redacted]"),
-    (re.compile(r"(secret[:=]\s*)\S+", re.IGNORECASE), r"\1[redacted]"),
-    (re.compile(r"(api[_-]?key[:=]\s*)\S+", re.IGNORECASE), r"\1[redacted]"),
-    (re.compile(r"(Bearer\s+)\S+", re.IGNORECASE), r"\1[redacted]"),
-    (re.compile(r"(postgresql://[^:/@]+:)[^@]+(@)", re.IGNORECASE), r"\1[redacted]\2"),
-]
-
-
 def _compose_command(*arguments: str) -> list[str]:
     return [
         "docker",
@@ -123,7 +110,7 @@ def _run_compose(*arguments: str, timeout: float = 30) -> tuple[int, str, str]:
         text=True,
         timeout=timeout,
     )
-    return result.returncode, redact(result.stdout), redact(result.stderr)
+    return result.returncode, result.stdout, ""
 
 
 def _redact_patterns(value: str) -> str:
@@ -134,13 +121,15 @@ def _redact_patterns(value: str) -> str:
         r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|"
         r"\b(?:sb_secret_|sb_publishable_)", re.I
     )
-    values = []
+    values = all_secret_values()
     for project in [p["id"] for p in base_tenant_configs()] + [p["id"] for p in list_projects()]:
         values.extend(function_secrets.load(project).values())
     output = []
+    for secret in sorted(values, key=len, reverse=True):
+        if secret:
+            value = value.replace(secret, "[redacted]")
     for line in value.splitlines():
-        line = redact(line)
-        if sensitive.search(line) or any(v and v in line for v in values):
+        if sensitive.search(line):
             output.append("[redacted]")
         else:
             output.append(line[:4096])
@@ -153,7 +142,7 @@ def container_status() -> dict[str, dict[str, Any]]:
         "ps", "--all", "--format", "json", timeout=30
     )
     if code != 0:
-        raise RuntimeError(f"Could not list containers: {stderr[:200]}")
+        raise RuntimeError("Could not list containers")
 
     try:
         entries = json.loads(stdout)
@@ -236,7 +225,7 @@ def project_health(project_id: str, *, is_base: bool = False) -> dict[str, Any]:
 def _bounded_logs(service: str, limit: int, timeout: float) -> str:
     command = _compose_command("logs", "--no-color", "--no-log-prefix", f"--tail={limit}", service)
     process = subprocess.Popen(command, cwd=PROJECT_DIR, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL)
+                               stderr=subprocess.STDOUT)
     data = bytearray()
     deadline = time.monotonic() + timeout
     try:
