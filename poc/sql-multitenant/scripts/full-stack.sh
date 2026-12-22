@@ -186,16 +186,20 @@ case "${1:-help}" in
   verify-quiet)
     require_env
     check_prerequisites
+    umask 077
+    if [ -L .projects ]; then
+      echo "Refusing symlinked state directory" >&2
+      exit 1
+    fi
     mkdir -p .projects
-    LOG_FILE="$PROJECT_DIR/.projects/verify.log"
-    echo "Running quiet verification; full output is being saved to $LOG_FILE"
-    "$0" verify > "$LOG_FILE" 2>&1
-    status=$?
-    grep -E '^(PASS|FAIL):' "$LOG_FILE" || true
-    if [ "$status" -eq 0 ]; then
-      echo "PASS: all verification checks passed (full log: $LOG_FILE)"
+    LOG_FILE=$(mktemp "$PROJECT_DIR/.projects/verify.XXXXXX")
+    echo "Running quiet verification; full output saved to $LOG_FILE"
+    if "$0" verify > "$LOG_FILE" 2>&1; then
+      status=0
+      echo "PASS: verification completed"
     else
-      echo "FAIL: verification failed with status $status (full log: $LOG_FILE)" >&2
+      status=$?
+      echo "FAIL: verification failed with status $status" >&2
     fi
     exit "$status"
     ;;
@@ -227,7 +231,7 @@ Usage: scripts/full-stack.sh <command>
   config   Validate the Compose configuration
   up       Start the isolated stack and register its Supavisor, Storage, and Realtime tenants
   verify   Run real A/B service, isolation, SQL, restart, and persistence checks
-  verify-quiet  Same as verify, but only show PASS/FAIL lines and save full output to .projects/verify.log
+  verify-quiet  Same as verify, but only show PASS/FAIL lines and save full output to a private .projects/verify.* file
   ps       Show only this stack's containers
   logs     Show logs, optionally filtered by service name
   stop     Stop this stack while keeping its containers and volumes

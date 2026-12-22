@@ -7,10 +7,15 @@ import json
 import os
 import re
 import subprocess
+import selectors
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from common import PROJECT_DIR, compose_project_name, load_env
 from projects import redact
+import function_secrets
+from project_registry import list_projects, base_tenant_configs
 
 SHARED_SERVICES = (
     "metadata-db",
@@ -30,6 +35,7 @@ BASE_SUFFIXES = {"poc-a": "a", "poc-b": "b"}
 # Service-specific probes that confirm the container is actually serving traffic.
 # These mirror the Compose health checks so the admin API reports real readiness.
 _SERVICE_PROBES: dict[str, list[str]] = {
+    "supavisor": ["curl", "-fsS", "http://127.0.0.1:4000/api/health", "-o", "/dev/null"],
     "auth": [
         "wget",
         "--no-verbose",
@@ -120,17 +126,25 @@ def _run_compose(*arguments: str, timeout: float = 30) -> tuple[int, str, str]:
     return result.returncode, redact(result.stdout), redact(result.stderr)
 
 
-def _component_for(service: str) -> str:
-    """Map a service name to its component type for probe selection."""
-    base = service.rsplit("-", 1)[0]
-    return base if base in _SERVICE_PROBES else service
-
-
 def _redact_patterns(value: str) -> str:
-    """Apply pattern-based redaction on top of the value-based redactor."""
-    for pattern, replacement in _SECRET_PATTERNS:
-        value = pattern.sub(replacement, value)
-    return value
+    # Drop complete lines containing credential fields, including JSON and cookie headers.
+    sensitive = re.compile(
+        r"password|passwd|secret|token|authorization|cookie|api[_-]?key|"
+        r"service[_-]?role|credential|x-amz-|postgres(?:ql)?://|"
+        r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|"
+        r"\b(?:sb_secret_|sb_publishable_)", re.I
+    )
+    values = []
+    for project in [p["id"] for p in base_tenant_configs()] + [p["id"] for p in list_projects()]:
+        values.extend(function_secrets.load(project).values())
+    output = []
+    for line in value.splitlines():
+        line = redact(line)
+        if sensitive.search(line) or any(v and v in line for v in values):
+            output.append("[redacted]")
+        else:
+            output.append(line[:4096])
+    return "\n".join(output)
 
 
 def container_status() -> dict[str, dict[str, Any]]:
@@ -172,119 +186,96 @@ def container_status() -> dict[str, dict[str, Any]]:
     return status
 
 
-def service_responds(service: str, timeout: float = 10) -> bool:
-    """Confirm a running container passes its component-specific probe."""
-    probe = _SERVICE_PROBES.get(_component_for(service))
+def service_responds(service: str, component: str, timeout: float = 5) -> bool:
+    probe = _SERVICE_PROBES.get(component)
     if not probe:
-        return True
-
-    code, _, _ = _run_compose("exec", "-T", service, *probe, timeout=timeout)
-    return code == 0
+        return False
+    try:
+        code, _, _ = _run_compose("exec", "-T", service, *probe, timeout=timeout)
+        return code == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def project_services(project_id: str, *, is_base: bool = False) -> list[dict[str, Any]]:
-    """Return the services associated with a project, marking shared ones."""
-    services: list[dict[str, Any]] = []
+    from project_registry import get_project
     if is_base:
-        suffix = BASE_SUFFIXES.get(project_id, project_id)
+        suffix = BASE_SUFFIXES[project_id]
+        names = {component: f"{component}-{suffix}" for component in DEDICATED_COMPONENTS}
     else:
-        suffix = project_id
-
-    for component in DEDICATED_COMPONENTS:
-        services.append(
-            {
-                "name": f"{component}-{suffix}",
-                "component": component,
-                "shared": False,
-            }
-        )
-
-    for name in SHARED_SERVICES:
-        services.append(
-            {
-                "name": name,
-                "component": name,
-                "shared": True,
-            }
-        )
-
-    return services
+        project = get_project(project_id)
+        if not project:
+            raise ValueError("Unknown project")
+        names = project["service_names"]
+    return [
+        {"name": names[component], "component": component, "shared": False}
+        for component in DEDICATED_COMPONENTS if component in names
+    ] + [{"name": name, "component": name, "shared": True} for name in SHARED_SERVICES]
 
 
 def project_health(project_id: str, *, is_base: bool = False) -> dict[str, Any]:
-    """Inspect every service for a project and report real responsiveness."""
     statuses = container_status()
     services = project_services(project_id, is_base=is_base)
-    checked: list[dict[str, Any]] = []
 
-    for service in services:
+    def check(service):
         name = service["name"]
-        status = statuses.get(
-            name, {"state": "missing", "health": "", "status": "not created"}
-        )
+        status = statuses.get(name, {"state": "missing", "health": "", "status": "not created"})
         state = status["state"]
-        healthy = state == "running" and (
-            not status["health"] or status["health"].lower() == "healthy"
-        )
-        responds = False
-        if healthy:
-            try:
-                responds = service_responds(name)
-            except Exception:
-                responds = False
+        started = state == "running"
+        responds = started and service_responds(name, service["component"])
+        healthy = responds and (not status["health"] or status["health"].lower() == "healthy")
+        return {**service, "state": state, "healthy": healthy, "responds": responds,
+                "status": status["status"]}
 
-        checked.append(
-            {
-                "name": name,
-                "component": service["component"],
-                "shared": service["shared"],
-                "state": state,
-                "healthy": healthy and responds,
-                "responds": responds,
-                "status": status["status"],
-            }
-        )
-
-    return {
-        "project_id": project_id,
-        "services": checked,
-        "healthy": all(service["healthy"] for service in checked),
-    }
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        checked = list(pool.map(check, services))
+    return {"project_id": project_id, "services": checked,
+            "healthy": all(service["healthy"] for service in checked)}
 
 
-def service_logs(
-    service: str,
-    *,
-    project_id: str | None = None,
-    limit: int = 100,
-    timeout: float = 30,
-) -> dict[str, Any]:
-    """Read recent logs for a service, redacting secrets and optionally filtering by project."""
-    code, stdout, stderr = _run_compose(
-        "logs",
-        "--no-color",
-        "--no-log-prefix",
-        f"--tail={limit}",
-        service,
-        timeout=timeout,
-    )
-    if code != 0:
-        raise RuntimeError(f"Could not read logs for {service}: {stderr[:200]}")
+def _bounded_logs(service: str, limit: int, timeout: float) -> str:
+    command = _compose_command("logs", "--no-color", "--no-log-prefix", f"--tail={limit}", service)
+    process = subprocess.Popen(command, cwd=PROJECT_DIR, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL)
+    data = bytearray()
+    deadline = time.monotonic() + timeout
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while selector.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Log request timed out")
+                for key, _ in selector.select(remaining):
+                    chunk = os.read(key.fd, 8192)
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                    else:
+                        data.extend(chunk)
+                        if len(data) > 262144:
+                            raise RuntimeError("Log output exceeds limit")
+            if process.wait(timeout=max(0.01, deadline-time.monotonic())):
+                raise RuntimeError("Could not read logs")
+        return data.decode("utf-8", errors="replace")
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        if process.stdout:
+            process.stdout.close()
 
-    shared = service in SHARED_SERVICES
-    lines = _redact_patterns(redact(stdout)).splitlines()
 
-    if project_id and shared:
-        # Shared services that include the project host/id in a log line can be
-        # filtered; lines without any project marker remain shared infrastructure
-        # diagnostics and are still returned under the shared service.
-        markers = {project_id, f"{project_id}.localhost"}
-        filtered = [line for line in lines if any(marker in line for marker in markers)]
-        if filtered:
-            lines = filtered
-
-    return {
-        "service": service,
-        "shared": shared,
-        "lines": lines,
-    }
+def service_logs(service: str, *, project_id: str, limit: int = 100,
+                 timeout: float = 30) -> dict[str, Any]:
+    if not 1 <= limit <= 1000 or not 1 <= timeout <= 120:
+        raise ValueError("Invalid log limits")
+    allowed = project_services(project_id, is_base=project_id in BASE_SUFFIXES)
+    entry = next((item for item in allowed if item["name"] == service), None)
+    if not entry:
+        raise ValueError("Unknown service")
+    # Shared container logs have no trusted tenant provenance in this stack.
+    # Never return unscoped lines as project logs.
+    if entry["shared"]:
+        return {"service": service, "shared": True, "lines": []}
+    lines = _redact_patterns(_bounded_logs(service, limit, timeout)).splitlines()
+    return {"service": service, "shared": False, "lines": lines[-limit:]}

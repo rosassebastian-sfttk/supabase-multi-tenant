@@ -38,6 +38,8 @@ from common import load_env
 from projects import STEPS, config_prefix, provision, redact
 
 import admin_health_logs as health_logs
+from starlette.concurrency import run_in_threadpool
+from fastapi import Query
 
 LOGGER = logging.getLogger("admin-api")
 COOKIE_NAME = "admin_session"
@@ -988,11 +990,11 @@ def create_app(
     ):
         base = next((project for project in BASE_PROJECTS if project["id"] == id), None)
         if base:
-            return health_logs.project_health(id, is_base=True)
+            return await run_in_threadpool(health_logs.project_health, id, is_base=True)
         project = registry.get_project(id)
         if not project:
             raise ApiFailure(404, "project_not_found", "Project not found.")
-        return health_logs.project_health(id, is_base=False)
+        return await run_in_threadpool(health_logs.project_health, id, is_base=False)
 
     @app.get(
         "/admin/v1/projects/{id}/logs",
@@ -1010,8 +1012,8 @@ def create_app(
         id: str,
         service: str,
         _session: Annotated[AdminSession, Depends(authenticated)],
-        limit: int = 100,
-        timeout: int = 30,
+        limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+        timeout: Annotated[int, Query(ge=1, le=120)] = 30,
     ):
         base = next((project for project in BASE_PROJECTS if project["id"] == id), None)
         project = registry.get_project(id)
@@ -1042,7 +1044,7 @@ def create_app(
             )
 
         try:
-            result = health_logs.service_logs(
+            result = await run_in_threadpool(health_logs.service_logs,
                 service,
                 project_id=id,
                 limit=limit,
@@ -1053,7 +1055,7 @@ def create_app(
             raise ApiFailure(
                 500,
                 "logs_unavailable",
-                f"Could not read logs for {service}: {redact(str(error))[:200]}",
+                "Could not read service logs.",
             ) from None
 
         return {
