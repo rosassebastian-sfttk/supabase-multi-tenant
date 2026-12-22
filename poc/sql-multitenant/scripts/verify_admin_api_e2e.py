@@ -232,6 +232,8 @@ def main() -> int:
                 "/admin/v1/auth/me",
                 "/admin/v1/projects",
                 "/admin/v1/projects/{id}",
+                "/admin/v1/projects/{id}/health",
+                "/admin/v1/projects/{id}/logs",
             }
             if set(schema.json()["paths"]) != expected_paths:
                 raise RuntimeError("The running server OpenAPI contract is incomplete")
@@ -566,6 +568,101 @@ def main() -> int:
                 project["id"] for project in listing.json()["projects"]
             }:
                 raise RuntimeError("The project list omitted the new project")
+
+            with httpx.Client(base_url=base, trust_env=False, timeout=30) as anonymous_client:
+                anonymous_health = anonymous_client.get(
+                    f"/admin/v1/projects/{PROJECT_ID}/health"
+                )
+                responses.append(anonymous_health.text)
+                if anonymous_health.status_code != 401:
+                    raise RuntimeError(
+                        "Unauthenticated health inspection was accepted"
+                    )
+
+            health = client.get(f"/admin/v1/projects/{PROJECT_ID}/health")
+            responses.append(health.text)
+            if health.status_code != 200:
+                raise RuntimeError("The project health endpoint failed")
+            health_body = health.json()
+            service_names = {service["name"] for service in health_body["services"]}
+            if f"postgres-{PROJECT_ID}" not in service_names:
+                raise RuntimeError("Project health omitted a dedicated service")
+            if "storage" not in service_names:
+                raise RuntimeError("Project health omitted a shared service")
+            shared_services = [
+                service for service in health_body["services"] if service["shared"]
+            ]
+            dedicated_services = [
+                service
+                for service in health_body["services"]
+                if not service["shared"]
+            ]
+            if not shared_services or not dedicated_services:
+                raise RuntimeError(
+                    "Project health did not separate shared and dedicated services"
+                )
+            pass_check(
+                "project health lists dedicated and shared services separately"
+            )
+
+            with httpx.Client(base_url=base, trust_env=False, timeout=30) as anonymous_client:
+                anonymous_logs = anonymous_client.get(
+                    f"/admin/v1/projects/{PROJECT_ID}/logs?service=postgres-{PROJECT_ID}&limit=10"
+                )
+                responses.append(anonymous_logs.text)
+                if anonymous_logs.status_code != 401:
+                    raise RuntimeError("Unauthenticated log access was accepted")
+
+            invalid_service = client.get(
+                f"/admin/v1/projects/{PROJECT_ID}/logs?service=does-not-exist&limit=10"
+            )
+            responses.append(invalid_service.text)
+            if invalid_service.status_code != 404:
+                raise RuntimeError("Log endpoint accepted an unknown service")
+
+            logs = client.get(
+                f"/admin/v1/projects/{PROJECT_ID}/logs?service=postgres-{PROJECT_ID}&limit=20"
+            )
+            responses.append(logs.text)
+            if logs.status_code != 200:
+                raise RuntimeError("The project log endpoint failed")
+            logs_body = logs.json()
+            if logs_body["service"] != f"postgres-{PROJECT_ID}" or logs_body["shared"]:
+                raise RuntimeError(
+                    "Dedicated service logs were reported as shared or misnamed"
+                )
+            if len(logs_body["lines"]) > 20:
+                raise RuntimeError("Log endpoint ignored the requested limit")
+
+            shared_logs = client.get(
+                f"/admin/v1/projects/{PROJECT_ID}/logs?service=storage&limit=20"
+            )
+            responses.append(shared_logs.text)
+            if shared_logs.status_code != 200:
+                raise RuntimeError("The shared service log endpoint failed")
+            shared_logs_body = shared_logs.json()
+            if not shared_logs_body["shared"]:
+                raise RuntimeError(
+                    "Shared service logs were not flagged as shared"
+                )
+            pass_check(
+                "dedicated and shared service logs are reported with correct ownership"
+            )
+
+            other_project_logs = client.get(
+                "/admin/v1/projects/poc-a/logs?service=postgres-a&limit=5"
+            )
+            responses.append(other_project_logs.text)
+            if other_project_logs.status_code != 200:
+                raise RuntimeError(
+                    "The log endpoint failed for another existing project"
+                )
+            if PROJECT_ID in other_project_logs.text:
+                raise RuntimeError(
+                    "Another project's logs contained the new project's data"
+                )
+            pass_check("logs do not mix data from another project")
+
             for response_body in responses:
                 assert_no_private_values(response_body, env, admin_private_values)
 

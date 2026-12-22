@@ -649,6 +649,8 @@ def test_versioned_openapi_matches_http_contract(api_environment):
         "/admin/v1/auth/me",
         "/admin/v1/projects",
         "/admin/v1/projects/{id}",
+        "/admin/v1/projects/{id}/health",
+        "/admin/v1/projects/{id}/logs",
     }
     assert actual["paths"]["/admin/v1/projects"]["post"]["responses"]["202"]
     assert actual["components"]["securitySchemes"]["AdminSession"]["in"] == "cookie"
