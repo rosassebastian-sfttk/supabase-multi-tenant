@@ -35,7 +35,7 @@ static_resources:
                           - safe_regex:
                               regex: '.*'
                         allow_methods: 'GET,POST,PUT,PATCH,DELETE,OPTIONS,HEAD'
-                        allow_headers: 'authorization,apikey,content-type,x-client-info,x-supabase-api-version,x-upsert,tus-resumable,upload-length,upload-metadata,upload-offset,upload-concat,upload-defer-length,cache-control,x-signature,x-source'
+                        allow_headers: 'authorization,Authorization,apikey,content-type,accept-profile,content-profile,prefer,x-client-info,x-supabase-api-version,x-upsert,tus-resumable,upload-length,upload-metadata,upload-offset,upload-concat,upload-defer-length,cache-control,x-signature,x-source'
                         expose_headers: 'content-range,location,range,server-timing,tus-resumable,upload-offset,upload-length,upload-metadata'
                         max_age: '3600'
                       request_headers_to_add: &trusted_tenant_headers
@@ -346,6 +346,7 @@ static_resources:
                   - name: envoy.filters.http.jwt_authn
                     typed_config:
                       '@type': type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
+                      bypass_cors_preflight: true
                       providers:
                         # GENERATED_PROJECT_JWT_PROVIDERS
                       requirement_map:

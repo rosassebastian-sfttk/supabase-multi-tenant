@@ -12,7 +12,13 @@ from collections.abc import Sequence
 
 os.environ["POC_STACK"] = "full"
 
-from common import PROJECT_DIR, compose_project_name, load_env, tenant_env
+from common import (
+    PROJECT_DIR,
+    compose_project_name,
+    load_env,
+    shell_script_command,
+    tenant_env,
+)
 from project_compose import render, validate_envoy
 from project_registry import (
     base_tenant_configs,
@@ -221,7 +227,7 @@ def provision(
         render()
         run_checked(
             "local stack startup",
-            ("./scripts/full-stack.sh", "up"),
+            tuple(shell_script_command("./scripts/full-stack.sh", "up")),
             timeout=900,
             quiet=quiet,
         )
@@ -393,7 +399,9 @@ def verify_existing(project_id: str) -> int:
     with operator_lock():
         try:
             run_checked(
-                "local stack startup", ("./scripts/full-stack.sh", "up"), timeout=900
+                "local stack startup",
+                tuple(shell_script_command("./scripts/full-stack.sh", "up")),
+                timeout=900,
             )
             verify_project(get_project(project_id) or project)
             print(f"PASS: {project_id} verification completed")

@@ -7,7 +7,8 @@ import os
 import subprocess
 import sys
 
-from project_registry import PROJECT_DIR, operator_lock
+from common import PROJECT_DIR, shell_script_command
+from project_registry import operator_lock
 
 
 def main() -> int:
@@ -20,7 +21,7 @@ def main() -> int:
     try:
         with operator_lock():
             result = subprocess.run(
-                ["./scripts/full-stack.sh", *sys.argv[1:]],
+                shell_script_command("./scripts/full-stack.sh", *sys.argv[1:]),
                 cwd=PROJECT_DIR,
                 env=environment,
                 check=False,

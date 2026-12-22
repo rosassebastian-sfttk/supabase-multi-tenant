@@ -7,7 +7,9 @@ import hashlib
 import hmac
 import json
 import os
+import platform
 import shlex
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -40,6 +42,34 @@ def compose_prefix() -> list[str]:
 def compose_project_name() -> str:
     """Return the full-stack Compose name, with an isolated-test override."""
     return os.environ.get("POC_COMPOSE_PROJECT_NAME", "supabase-multitenant-dev")
+
+
+def shell_script_command(script_path: str, *args: str) -> list[str]:
+    """Return a command list that can execute a shell script on the current platform.
+
+    Windows does not honour shebang lines, so we invoke the script through an
+    explicit ``sh`` interpreter (typically Git Bash). Unix-like systems run the
+    script directly so its shebang is respected.
+    """
+    if platform.system() != "Windows":
+        return [script_path, *args]
+
+    sh = shutil.which("sh")
+    if sh is None:
+        for candidate in (
+            Path(r"C:\Program Files\Git\bin\sh.exe"),
+            Path(r"C:\Program Files (x86)\Git\bin\sh.exe"),
+            Path.home() / "AppData" / "Local" / "Programs" / "Git" / "bin" / "sh.exe",
+        ):
+            if candidate.exists():
+                sh = str(candidate)
+                break
+    if sh is None:
+        raise RuntimeError(
+            "Could not find a 'sh' interpreter on Windows. "
+            "Install Git for Windows or add its bin directory to PATH."
+        )
+    return [sh, script_path, *args]
 
 
 def admin_api_base() -> str:

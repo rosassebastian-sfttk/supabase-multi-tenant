@@ -1,0 +1,14 @@
+{
+  "tenants": [
+    {
+      "id": "poc-a",
+      "suffix": "A",
+      "bucket": "tenant-a-files"
+    },
+    {
+      "id": "poc-b",
+      "suffix": "B",
+      "bucket": "tenant-b-files"
+    }
+  ]
+}
