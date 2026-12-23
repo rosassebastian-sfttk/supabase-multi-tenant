@@ -6,6 +6,9 @@ from __future__ import annotations
 import os
 import sys
 import subprocess
+import time
+import urllib.error
+import urllib.request
 from contextlib import contextmanager
 
 from common import PROJECT_DIR, compose_prefix, load_env, require_compose_success, tenant_configs
@@ -161,10 +164,33 @@ def install_fixtures(service: str, database: str, project_sql: str, variables=No
 
 
 def catalog_projects() -> list[dict]:
-    """Projects verification touches: every ready Catalog Project, plus any being provisioned."""
+    """Projects verification touches: every ready Catalog Project, plus any being provisioned or verified.
+
+    A Project a Backup was restored into holds real data, so test fixtures never go there."""
     from project_registry import list_projects
 
-    return [p for p in list_projects() if p["state"] in ("ready", "provisioning")]
+    return [
+        p for p in list_projects()
+        if p["state"] in ("ready", "provisioning", "verifying") and not p.get("restored_at")
+    ]
+
+
+def wait_for_rest_table(project: dict, config: dict) -> None:
+    """PostgREST reloads its schema cache asynchronously after NOTIFY; wait until it serves the fixture table."""
+    from common import tenant_env
+
+    key = tenant_env(config)[f"{config['tenant_prefix']}_SERVICE_ROLE_KEY"]
+    url = f"http://{project['host']}:{load_env().get('API_GW_PORT', '18000')}/rest/v1/tenant_owned_records?limit=0"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            with opener.open(urllib.request.Request(url, headers={"apikey": key, "Authorization": f"Bearer {key}"}), timeout=5):
+                return
+        except (urllib.error.URLError, TimeoutError):
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"{project['id']} REST did not pick up the test fixtures within 30 seconds") from None
+            time.sleep(0.5)
 
 
 def install_catalog_fixtures() -> None:
@@ -185,6 +211,7 @@ def install_catalog_fixtures() -> None:
             scope=project["id"],
         )
         apply_tenant(configs[project["id"]])  # Realtime grants, policy and publication need the table
+        wait_for_rest_table(project, configs[project["id"]])
         print(f"PASS: test-only GraphQL, pgvector, RLS, and Realtime fixtures installed for {project['id']}")
 
 
