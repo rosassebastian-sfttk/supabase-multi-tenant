@@ -426,6 +426,27 @@ def export_command(project_id: str, out: str) -> int:
     return 0
 
 
+def restore_command(project_id: str, source: str) -> int:
+    from pathlib import Path
+
+    import backup_export
+    import backup_restore
+    from backup import BackupError
+
+    try:
+        with operator_lock():
+            activations = backup_restore.restore_project(
+                project_id, Path(source).resolve(), backup_export.read_passphrase(os.environ)
+            )
+    except BackupError as error:
+        print(f"FAIL: {error}", file=sys.stderr)
+        return 1
+    print(f"PASS: restored {source} into {project_id}")
+    for command in activations:
+        print(f"Cron job restored inactive. To activate it, run: {command}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -446,9 +467,16 @@ def main() -> int:
     )
     export_parser.add_argument("--id", required=True)
     export_parser.add_argument("--out", required=True, help="file under the Git-ignored .backups/ folder")
+    restore_parser = commands.add_parser(
+        "restore", help="load a Backup into a new, empty Catalog Project (passphrase from the environment)"
+    )
+    restore_parser.add_argument("--id", required=True, help="the target Catalog Project")
+    restore_parser.add_argument("--from", dest="source", required=True, help="the Backup file")
     args = parser.parse_args()
 
     try:
+        if args.command == "restore":
+            return restore_command(args.id, args.source)
         if args.command == "export":
             return export_command(args.id, args.out)
         if args.command == "list":
