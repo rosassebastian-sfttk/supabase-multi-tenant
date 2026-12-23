@@ -76,6 +76,15 @@ def storage_dependent(foreign_keys: list[list[str]], selected: set[str]) -> list
     return sorted(skipped)
 
 
+def fit_fresh_project(app_dump: bytes) -> bytes:
+    """A new Catalog Project already has `public` and a few baseline functions; plain CREATE would
+    abort Restore. Rewritten only before the first COPY (the schema section), so data is never touched."""
+    head, copy, rest = app_dump.partition(b"\nCOPY ")
+    head = head.replace(b"\nCREATE SCHEMA public;\n", b"\nCREATE SCHEMA IF NOT EXISTS public;\n", 1)
+    head = re.sub(rb"(?m)^CREATE (FUNCTION|PROCEDURE) ", rb"CREATE OR REPLACE \1 ", head)
+    return head + copy + rest
+
+
 def quote_literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
@@ -126,16 +135,16 @@ def _psql(source: Source) -> list[str]:
     return _exec(source, "psql", "-U", "supabase_admin", "-d", source.database, "-X", "-q", "-At", "--set=ON_ERROR_STOP=1")
 
 
-def _run(step: str, command: list[str], sql: str | None = None) -> bytes:
+def _run(step: str, command: list[str], sql: str | None = None, verb: str = "export") -> bytes:
     try:
         result = subprocess.run(
             command, cwd=PROJECT_DIR, input=sql.encode() if sql is not None else None,
             capture_output=True, timeout=STEP_TIMEOUT, check=False,
         )
     except subprocess.TimeoutExpired:
-        raise BackupError(f"export failed at {step}: timed out") from None
+        raise BackupError(f"{verb} failed at {step}: timed out") from None
     if result.returncode != 0:
-        raise BackupError(f"export failed at {step} (exit code {result.returncode})")
+        raise BackupError(f"{verb} failed at {step} (exit code {result.returncode})")
     return result.stdout
 
 
@@ -274,7 +283,7 @@ def export_project(project_id: str, out: Path, passphrase: str) -> list[str]:
             "--exclude-table=" + ".".join('"' + part.replace('"', '""') + '"' for part in t.split(".", 1))
             for t in skipped
         ]
-        app_schemas = _pg_dump(source, snapshot, "dumping app schemas", *app_options)
+        app_schemas = fit_fresh_project(_pg_dump(source, snapshot, "dumping app schemas", *app_options))
 
         cron = snapshot_sql(source, snapshot, "reading Cron jobs", CRON_SQL)
         queues = "\n".join(snapshot_sql(source, snapshot, f"reading queue {q}", queue_sql(q)) for q in facts["queues"])
