@@ -74,3 +74,12 @@ def test_queue_names_are_validated():
 def test_unknown_project_is_refused():
     with pytest.raises(BackupError, match="unknown Project"):
         export.resolve_source("no-such-project-xyz")
+
+
+def test_dump_fits_a_fresh_project_without_touching_data():
+    dump = (b"-- x\nCREATE SCHEMA public;\nCREATE FUNCTION public.f() RETURNS int AS $$ select 1 $$;\n"
+            b"COPY t FROM stdin;\nCREATE SCHEMA public;\nCREATE FUNCTION y\n\\.\n")
+    out = export.fit_fresh_project(dump)
+    assert b"CREATE SCHEMA IF NOT EXISTS public;\nCREATE OR REPLACE FUNCTION public.f()" in out
+    assert out.endswith(b"COPY t FROM stdin;\nCREATE SCHEMA public;\nCREATE FUNCTION y\n\\.\n")
+    assert export.fit_fresh_project(b"CREATE TABLE a ();\n") == b"CREATE TABLE a ();\n"
