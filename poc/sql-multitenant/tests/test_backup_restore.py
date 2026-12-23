@@ -31,12 +31,13 @@ def backup_file(tmp_path):
 def target(monkeypatch):
     """A ready Catalog Project `new-c` whose database reports the given facts."""
     state = {"project": {"id": "new-c", "state": "ready", "service_names": {"postgres": "postgres-new-c"}},
-             "facts": {**TARGET, "roles": ["viewer", "editor", "custom_role"]}, "empty": [], "ran": []}
+             "facts": {**TARGET, "roles": ["viewer", "editor", "custom_role"]}, "empty": [], "ran": [], "marked": []}
     monkeypatch.setattr(restore, "get_project", lambda pid: state["project"] if pid == "new-c" else None)
     monkeypatch.setattr(restore, "target_facts", lambda source: state["facts"])
     monkeypatch.setattr(restore, "non_empty", lambda service: state["empty"])
     monkeypatch.setattr(restore, "load", lambda source, sql: state["ran"].append(sql))
     monkeypatch.setattr(restore, "cron_jobs", lambda source: [])
+    monkeypatch.setattr(restore, "update_project", lambda pid, **changes: state["marked"].append((pid, changes)))
     return state
 
 
@@ -135,3 +136,19 @@ def test_load_failure_prints_fixed_message_without_database_output(monkeypatch):
 def test_missing_backup_file_is_a_fixed_refusal(tmp_path, target):
     with pytest.raises(BackupError, match="cannot read the backup file"):
         restore.restore_project("new-c", tmp_path / "nope.backup", "pw")
+
+
+def test_successful_restore_marks_the_project_restored(backup_file, target):
+    restore.restore_project("new-c", backup_file, "pw")
+    ((pid, changes),) = target["marked"]
+    assert pid == "new-c" and changes["restored_at"] > 0
+
+
+def test_failed_restore_does_not_mark_the_project(backup_file, target, monkeypatch):
+    def fail(source, sql):
+        raise BackupError("restore failed at load")
+
+    monkeypatch.setattr(restore, "load", fail)
+    with pytest.raises(BackupError):
+        restore.restore_project("new-c", backup_file, "pw")
+    assert not target["marked"]
