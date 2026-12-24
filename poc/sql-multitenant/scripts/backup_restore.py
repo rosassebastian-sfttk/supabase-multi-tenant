@@ -4,6 +4,7 @@ import json
 import os
 import shlex
 import subprocess
+import time
 from pathlib import Path
 
 os.environ.setdefault("POC_STACK", "full")
@@ -13,7 +14,7 @@ from backup import BackupError
 from backup_export import STEP_TIMEOUT, Source, _json, _psql, _run, gotrue_version, postgres_version
 from common import PROJECT_DIR, compose_prefix, load_env
 from prepare_test_fixtures import EMPTY_CHECK_SQL, non_empty
-from project_registry import base_tenant_configs, get_project
+from project_registry import base_tenant_configs, get_project, update_project
 
 TARGET_FACTS_SQL = """
 SELECT json_build_object(
@@ -100,4 +101,5 @@ def restore_project(project_id: str, source_file: Path, passphrase: str) -> list
         raise BackupError("target is not empty: " + ", ".join(line.rpartition("|")[0] for line in filled))
 
     load(target, GUARD_SQL + stream.decode() + "\nNOTIFY pgrst, 'reload schema';\n")
+    update_project(project_id, restored_at=int(time.time()))
     return [activation_command(target, job_id) for job_id, _ in cron_jobs(target)]

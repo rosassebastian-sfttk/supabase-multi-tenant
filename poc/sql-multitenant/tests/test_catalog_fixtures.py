@@ -57,6 +57,25 @@ def test_install_refuses_a_project_whose_table_holds_rows(applied, monkeypatch):
     import apply_realtime_permissions
 
     monkeypatch.setattr(apply_realtime_permissions, "apply_tenant", lambda config: None)
+    monkeypatch.setattr(fixtures, "wait_for_rest_table", lambda project, config: None)
     fixtures.install_catalog_fixtures()
     guard = [sql for service, sql in applied if "refusing" in sql]
     assert guard and applied.index(("postgres-poc-c", guard[0])) < applied.index(("installed", ""))
+
+
+def test_a_project_being_verified_gets_the_fixtures(monkeypatch):
+    import project_registry
+
+    states = ["ready", "provisioning", "verifying", "failed", "queued"]
+    monkeypatch.setattr(project_registry, "list_projects", lambda: [{"id": s, "state": s} for s in states])
+    assert [p["id"] for p in fixtures.catalog_projects()] == ["ready", "provisioning", "verifying"]
+
+
+def test_a_restored_project_never_gets_fixtures(monkeypatch):
+    import project_registry
+
+    monkeypatch.setattr(project_registry, "list_projects", lambda: [
+        {"id": "plain", "state": "ready", "restored_at": None},
+        {"id": "restored", "state": "ready", "restored_at": 1798000000},
+    ])
+    assert [p["id"] for p in fixtures.catalog_projects()] == ["plain"]
