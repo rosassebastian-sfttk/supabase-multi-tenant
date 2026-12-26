@@ -144,6 +144,8 @@ case "${1:-help}" in
     POC_STACK=full python3 scripts/register_tenants.py --repeat
     POC_STACK=full python3 scripts/register_storage_tenants.py --repeat
     POC_STACK=full python3 scripts/prepare_test_fixtures.py
+    trap 'POC_STACK=full node scripts/verify_storage_persistence.mjs cleanup || echo "FAIL: could not remove leftover persistence rows" >&2; POC_STACK=full python3 scripts/prepare_test_fixtures.py catalog-fixtures remove || echo "FAIL: could not remove Catalog Project test fixtures" >&2' EXIT
+    POC_STACK=full python3 scripts/prepare_test_fixtures.py catalog-fixtures install
     POC_STACK=full python3 scripts/apply_storage_permissions.py
     POC_STACK=full python3 scripts/register_realtime_tenants.py --repeat
     POC_STACK=full python3 scripts/project_compose.py render

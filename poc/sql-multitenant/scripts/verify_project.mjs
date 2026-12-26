@@ -650,7 +650,7 @@ async function verifyStorageAndFunction() {
     const upload = await admin.storage
       .from(bucket)
       .upload(objectPath, expected, { contentType: 'text/plain' })
-    assert(!upload.error, `${project.id} Storage upload failed`)
+    assert(!upload.error, `${project.id} Storage upload failed: ${upload.error?.message}`)
     const downloaded = await admin.storage.from(bucket).download(objectPath)
     assert(
       !downloaded.error && Buffer.from(await downloaded.data.arrayBuffer()).equals(expected),

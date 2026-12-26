@@ -214,9 +214,29 @@ When creating a queue in Studio, turn RLS off. With RLS enabled, editor reads re
 
 The current implementation has no per-user queue ownership, cross-project messaging, automatic message purging, or queue-management UI. Editors have the queue permissions required for the documented operations and can also perform broader `pgmq` SQL management, including dropping or purging queues. Cron schedules are managed by a database administrator and are not exposed through the application API.
 
+### Export and restore a Project
+
+```bash
+export BACKUP_PASSPHRASE='...'            # or BACKUP_PASSPHRASE_FILE=/path/to/file
+python3 scripts/projects.py export  --id poc-a --out .backups/a.backup
+python3 scripts/projects.py create  --id new-c --name "Restored copy"
+python3 scripts/projects.py restore --id new-c --from .backups/a.backup
+```
+
+- **Passphrase.** Read only from `BACKUP_PASSPHRASE` or the file named by `BACKUP_PASSPHRASE_FILE`, never from an argument. Without one, `export` refuses: a Backup is never written in the clear. Keep the passphrase apart from the file; losing it loses the Backup.
+- **What it holds.** App schemas, SQL functions, GRANTs and RLS policies, Users and identities (password hashes included), Roles, Cron jobs, and pending and archived Queue messages. It never holds API keys, JWT secrets, database passwords, sessions or refresh tokens, so the target keeps its own and tokens from the source stop working. Secrets the app keeps in its own data (for example in a Cron command) do travel; the encryption is the protection. See ADR 0010.
+- **Where it goes.** `export` writes only under the Git-ignored `.backups/` folder (mode `0700`, file `0600`) and refuses any other path or an existing file. It reads one consistent snapshot and does not stop or change the source. Base Projects and Catalog Projects can both be exported.
+- **Restore target.** A new, empty, ready Catalog Project. `restore` refuses a Base Project, the source Project, a non-empty target, a changed archive or wrong passphrase, an unknown format version, a different Postgres major or GoTrue, `pgmq` or `pg_cron` major or minor, and a Role the target lacks (it names each one; create it in the target and retry, as a Base Project's own login role such as `project_a_user` needs). It never deletes. Everything loads in one transaction, so a failed Restore leaves the target empty and it can be retried. Errors print a fixed message, never database output.
+- **The catalog remembers.** A successful Restore sets `restored_at` on the Project. Project verification installs test fixtures only into Catalog Projects that were never restored, because a restored Project holds real data.
+- **Cron comes back off.** Each restored job is inactive; `restore` prints one command per job to activate it after you have reviewed it.
+- **Phase 2 limits.** Storage files and objects, and Edge Functions, are not in a Backup. Tables that depend on Storage are skipped, and `export` lists them.
+- **Check it.** `.venv-admin/bin/python scripts/verify_backup_restore.py` exports A, restores into a new Catalog Project and checks every criterion above. Each run leaves a new Catalog Project in place, because no command removes a Project. To skip the slow creation, set `BACKUP_E2E_TARGET` to an empty, ready Catalog Project; each target can be restored into only once.
+
 ### Viewer and editor in a Project
 
 `init/roles-viewer-editor.sql` is idempotent and `scripts/prepare_test_fixtures.py` applies it to each Project database. It creates `viewer` and `editor` as `NOINHERIT` roles that are not members of `authenticated`, grants them to the PostgREST authenticator role, and gives both read access to tables (REST and GraphQL) while only `editor` can write. Default privileges apply the same table rule to tables created later. `viewer` can execute GraphQL functions, but functions in `public` (including later ones) are executable by `editor` only, so a `viewer` needs an explicit `EXECUTE` grant for each read function, as the fixtures give for `nearest_vector_probe`. Postgres, not the gateway, refuses a `viewer` write. Row-level security policies must name `viewer` and `editor` (the fixtures do) and compare `auth.uid()` to the owner column.
+
+Catalog Projects start empty: `up` gives them only the `viewer`/`editor` Roles and Cron/Queues permissions, no test data. Project verification (`projects.py create`/`verify` and `full-stack.sh verify`) installs the test tables it reads and removes them when it ends, also on failure. Base Projects A and B keep their fixtures. `scripts/check_catalog_empty.py` asserts every Catalog Project holds no rows.
 
 The local SQL application identities are `project_a_user.poc-a` and `project_b_user.poc-b`. Both connect to database `postgres` through Supavisor using the project-specific password in `.env.dev`. The session and transaction endpoints share the same tenant registry. Direct project PostgreSQL ports are not published.
 

@@ -9,7 +9,7 @@ const projectDir = resolve(import.meta.dirname, '..')
 const scriptsDir = resolve(projectDir, 'scripts')
 const composeName = process.env.POC_COMPOSE_PROJECT_NAME ?? 'supabase-multitenant-dev'
 const phase = process.argv[2]
-if (!['prepare', 'verify'].includes(phase)) throw new Error('Usage: node scripts/verify_storage_persistence.mjs <prepare|verify>')
+if (!['prepare', 'verify', 'cleanup'].includes(phase)) throw new Error('Usage: node scripts/verify_storage_persistence.mjs <prepare|verify|cleanup>')
 const fixturePath = resolve(projectDir, '.projects/runtime/storage-persistence.json')
 const python = `
 import json
@@ -104,6 +104,24 @@ async function prepare() {
   }
 }
 
+async function removePersisted(fixture) {
+  for (const saved of fixture.projects) {
+    const project = projects.find(({ id }) => id === saved.id)
+    const service = clientFor(project, project.serviceKey)
+    const storage = service.storage.from(saved.bucket)
+    const { data: objects, error: listError } = await storage.list('', { limit: 1000 })
+    assert(!listError, `${project.id} could not list its persistence bucket during cleanup: ${listError?.message}`)
+    if (objects.length) {
+      const { error: removeError } = await storage.remove(objects.map(({ name }) => name))
+      assert(!removeError, `${project.id} could not remove persistence objects: ${removeError?.message}`)
+    }
+    const { error: bucketError } = await service.storage.deleteBucket(saved.bucket)
+    assert(!bucketError, `${project.id} could not clean up its persistence bucket: ${bucketError?.message}`)
+    const { error: userError } = await service.auth.admin.deleteUser(saved.userId)
+    assert(!userError, `${project.id} could not clean up its persistence user: ${userError?.message}`)
+  }
+}
+
 async function verify() {
   const fixture = JSON.parse(await readFile(fixturePath, 'utf8'))
   try {
@@ -128,25 +146,20 @@ async function verify() {
   } finally {
     await closeClients()
   }
-  for (const saved of fixture.projects) {
-    const project = projects.find(({ id }) => id === saved.id)
-    const service = clientFor(project, project.serviceKey)
-    const storage = service.storage.from(saved.bucket)
-    const { data: objects, error: listError } = await storage.list('', { limit: 1000 })
-    assert(!listError, `${project.id} could not list its persistence bucket during cleanup: ${listError?.message}`)
-    if (objects.length) {
-      const { error: removeError } = await storage.remove(objects.map(({ name }) => name))
-      assert(!removeError, `${project.id} could not remove persistence objects: ${removeError?.message}`)
-    }
-    const { error: bucketError } = await service.storage.deleteBucket(saved.bucket)
-    assert(!bucketError, `${project.id} could not clean up its persistence bucket: ${bucketError?.message}`)
-    const { error: userError } = await service.auth.admin.deleteUser(saved.userId)
-    assert(!userError, `${project.id} could not clean up its persistence user: ${userError?.message}`)
-  }
+  await removePersisted(fixture)
   await closeClients()
   await unlink(fixturePath)
   console.log('PASS: persistence fixtures were removed after verification')
 }
 
+async function cleanup() {
+  const fixture = await readFile(fixturePath, 'utf8').then(JSON.parse, () => null)
+  if (!fixture) return
+  await removePersisted(fixture)
+  await unlink(fixturePath)
+  console.log('PASS: leftover persistence fixtures removed')
+}
+
 if (phase === 'prepare') await prepare()
+else if (phase === 'cleanup') await cleanup()
 else await verify()

@@ -67,6 +67,8 @@ def ensure_layout() -> None:
             database.execute(
                 "ALTER TABLE projects ADD COLUMN creation_source TEXT NOT NULL DEFAULT 'cli'"
             )
+        if "restored_at" not in columns:  # set once a Backup has been restored into the Project
+            database.execute("ALTER TABLE projects ADD COLUMN restored_at INTEGER")
     CATALOG.chmod(0o600)
 
 
@@ -283,7 +285,7 @@ def queue_admin_operation(
 
 
 def update_project(project_id: str, **changes: Any) -> None:
-    allowed = {"state", "completed_steps", "last_error", "creation_source"}
+    allowed = {"state", "completed_steps", "last_error", "creation_source", "restored_at"}
     if not changes or set(changes) - allowed:
         raise ValueError("Invalid project catalog update")
     values: list[Any] = []
